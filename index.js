@@ -87,6 +87,12 @@ function resolveMkBaseUrl(rawUrl) {
         .replace(/mknetworkbd\.com/gi, 'v1mknetwork.com')
         .replace(/vlmknetwork\.com/gi, 'v1mknetwork.com');
 }
+function resolveDgdBaseUrl(rawUrl) {
+    const clean = String(rawUrl || 'https://dgddigital.com/api/v1/user').trim().replace(/\/+$/, '');
+    if (/\/api\/v1\/user$/i.test(clean)) return clean;
+    if (/dgddigital\.com$/i.test(clean)) return `${clean}/api/v1/user`;
+    return clean;
+}
 function extractRealOTP(smsText) {
     if (!smsText) return "CODE FOUND"; let text = String(smsText);
     const waMatch = text.match(/(?:whatsapp|wa\b|v\.whatsapp).*?(?:\b|code[:\s]*)(\d{3})[- ]?(\d{3})\b/i) || text.match(/\b(\d{3})-(\d{3})\b/); if (waMatch && !/^0+$/.test(waMatch[1] + waMatch[2])) return waMatch[1] + waMatch[2];
@@ -220,6 +226,9 @@ async function initSettings() {
                     s.panels.push(dp); updated = true;
                 } else if (dp.name === 'Mknetwork') {
                     const fixedUrl = resolveMkBaseUrl(existing.apiUrl);
+                    if (existing.apiUrl !== fixedUrl) { existing.apiUrl = fixedUrl; updated = true; }
+                } else if (dp.name === 'Dgdnetwork') {
+                    const fixedUrl = resolveDgdBaseUrl(existing.apiUrl);
                     if (existing.apiUrl !== fixedUrl) { existing.apiUrl = fixedUrl; updated = true; }
                 }
             }
@@ -391,7 +400,6 @@ async function checkOTP_Ivasms(chatId, messageId, cleanNumber, rangeData, siteDa
     ivasmsSessions.set(sessionKey, session);
     clearScheduledTimers(cleanNumber);
 
-    // 5 polls per minute at 20s, 30s, 40s, 50s, 60s for 15 minutes
     const offsetsSec = [];
     for (let cycle = 0; cycle < 15; cycle++) {
         const base = cycle * 60;
@@ -474,29 +482,38 @@ async function checkOTP_Mknetwork(chatId, messageId, cleanNumber, rangeData, sit
 }
 
 async function checkOTP_Dgdnetwork(chatId, messageId, cleanNumber, rangeData, siteData, panelConf) {
-    let attempts = 0; const maxAttempts = 450;
+    let attempts = 0; const maxAttempts = 450; let gotAtLeastOne = false;
     const settings = await Settings.findOne({ id: 'main' });
+    const dgdBase = resolveDgdBaseUrl(panelConf.apiUrl);
     const timer = setInterval(async () => {
         attempts++;
-        if (attempts >= maxAttempts) { clearInterval(activeTimers.get(cleanNumber)); activeTimers.delete(cleanNumber); await Order.updateMany({ number: String(cleanNumber), userId: { $in: [chatId, String(chatId), Number(chatId)] }, status: 'pending' }, { $set: { status: 'timeout' } }); if (messageId && messageNumbersTracker.has(messageId)) { let tracker = messageNumbersTracker.get(messageId); tracker.numStatus[cleanNumber] = 'timeout'; updateMainMessage(chatId, messageId); } return; }
+        if (attempts >= maxAttempts) { clearInterval(activeTimers.get(cleanNumber)); activeTimers.delete(cleanNumber); await Order.updateMany({ number: String(cleanNumber), userId: { $in: [chatId, String(chatId), Number(chatId)] }, status: 'pending' }, { $set: { status: gotAtLeastOne ? 'completed' : 'timeout' } }); if (messageId && messageNumbersTracker.has(messageId)) { let tracker = messageNumbersTracker.get(messageId); tracker.numStatus[cleanNumber] = gotAtLeastOne ? 'success' : 'timeout'; updateMainMessage(chatId, messageId); } return; }
         try {
-            const res = await axios.get(`${panelConf.apiUrl}/checknum?nomor=${encodeURIComponent(cleanNumber)}`, { headers: { 'X-API-KEY': panelConf.apiKey, 'Accept': 'application/json' }, timeout: 3000 });
+            const res = await axios.get(`${dgdBase}/checknum`, {
+                params: { nomor: cleanNumber },
+                headers: { 'X-API-KEY': panelConf.apiKey, 'Accept': 'application/json' },
+                timeout: 5000,
+                validateStatus: (s) => (s >= 200 && s < 300) || s === 404
+            });
+            if (res.status === 404 || res.data?.ok === false) return;
             const d = res.data?.data;
             if (res.data?.ok && d) {
-                if (d.status === 'SUKSES' && d.kode_otp) {
+                const status = String(d.status || '').toUpperCase();
+                if (status === 'SUKSES' && d.kode_otp) {
+                    gotAtLeastOne = true;
                     clearInterval(activeTimers.get(cleanNumber)); activeTimers.delete(cleanNumber);
                     if (messageId && messageNumbersTracker.has(messageId)) { let tracker = messageNumbersTracker.get(messageId); tracker.numStatus[cleanNumber] = 'success'; updateMainMessage(chatId, messageId); }
                     await Order.updateMany({ number: String(cleanNumber), userId: { $in: [chatId, String(chatId), Number(chatId)] }, status: 'pending' }, { $set: { status: 'completed' } });
                     let userRecord = await User.findOne({ telegramId: String(chatId) }); if(userRecord) { userRecord.balance = parseFloat((userRecord.balance + (settings.otpRate || 1)).toFixed(2)); await userRecord.save(); }
                     await sendOtpSuccess(chatId, cleanNumber, String(d.kode_otp), rangeData, siteData, settings);
-                } else if (d.status === 'EXPIRED') {
+                } else if (status === 'EXPIRED') {
                     clearInterval(activeTimers.get(cleanNumber)); activeTimers.delete(cleanNumber);
-                    await Order.updateMany({ number: String(cleanNumber), userId: { $in: [chatId, String(chatId), Number(chatId)] }, status: 'pending' }, { $set: { status: 'timeout' } });
-                    if (messageId && messageNumbersTracker.has(messageId)) { let tracker = messageNumbersTracker.get(messageId); tracker.numStatus[cleanNumber] = 'timeout'; updateMainMessage(chatId, messageId); }
+                    await Order.updateMany({ number: String(cleanNumber), userId: { $in: [chatId, String(chatId), Number(chatId)] }, status: 'pending' }, { $set: { status: gotAtLeastOne ? 'completed' : 'timeout' } });
+                    if (messageId && messageNumbersTracker.has(messageId)) { let tracker = messageNumbersTracker.get(messageId); tracker.numStatus[cleanNumber] = gotAtLeastOne ? 'success' : 'timeout'; updateMainMessage(chatId, messageId); }
                 }
             }
         } catch (err) {}
-    }, 2000); activeTimers.set(cleanNumber, timer);
+    }, 2500); activeTimers.set(cleanNumber, timer);
 }
 
 async function checkOTP(chatId, messageId, cleanNumber, rangeData, siteData) {
@@ -933,19 +950,28 @@ async function triggerGetNumber(chatId, range, msgIdToEdit = null) {
     else if (isZenex) { apiHeaders = { 'mapikey': panelConf.apiKey, 'Content-Type': 'application/json' }; reqPayload = { range: range.rid, is_national: false, remove_plus: false }; } 
     else if (isFastX) { apiHeaders = { 'X-API-Key': panelConf.apiKey, 'Content-Type': 'application/json' }; reqPayload = { range: range.rid }; }
     else if (isXeron) { apiHeaders = { 'Content-Type': 'application/json' }; reqPayload = { range: range.rid }; reqUrl = `${panelConf.apiUrl}/${panelConf.apiKey}/@public/api/getnum`; }
-    else if (isDgd) { apiHeaders = { 'X-API-KEY': panelConf.apiKey, 'Content-Type': 'application/json', 'Accept': 'application/json' }; reqPayload = { range: range.rid, is_national: false, remove_plus: false }; reqUrl = `${panelConf.apiUrl}/getnum`; }
+    else if (isDgd) {
+        const dgdBase = resolveDgdBaseUrl(panelConf.apiUrl);
+        apiHeaders = { 'X-API-KEY': panelConf.apiKey, 'Content-Type': 'application/json', 'Accept': 'application/json' };
+        reqPayload = { range: String(range.rid).trim(), is_national: false, remove_plus: false };
+        reqUrl = `${dgdBase}/getnum`;
+    }
     else { apiHeaders = { 'mauthapi': panelConf.apiKey }; reqPayload = { rid: range.rid }; }
 
     const numbersData = []; 
     for (let i = 0; i < count; i++) {
         try {
-            const res = await axios.post(reqUrl, reqPayload, { headers: apiHeaders, timeout: 6000 });
+            const res = await axios.post(reqUrl, reqPayload, { headers: apiHeaders, timeout: 8000 });
             if (isDgd) {
-                console.log("🔍 DGD RESPONSE:", JSON.stringify(res.data));
-                const rawNum = res.data?.number || res.data?.phone || res.data?.nomor || res.data?.data?.number || res.data?.data?.nomor || res.data?.data?.copy || res.data?.data?.full_number;
+                const rawNum = res.data?.number || res.data?.phone || res.data?.nomor || res.data?.data?.number || res.data?.data?.copy || res.data?.data?.nomor || res.data?.data?.full_number;
                 if (rawNum && res.data?.ok !== false) {
                     const num = String(rawNum).replace(/\D/g, '');
-                    numbersData.push({ num }); await Order.create({ userId: String(chatId), number: num });
+                    if (num.length >= 6) {
+                        numbersData.push({ num });
+                        await Order.create({ userId: String(chatId), number: num });
+                    }
+                } else {
+                    console.warn("⚠️ DGD GETNUM FAILED:", res.status, JSON.stringify(res.data || ''));
                 }
             } else if (res.data?.meta?.code === 200) {
                 if (isMknetwork) { const num = String(res.data.data.full_number || res.data.data.number).replace(/\D/g, ''); numbersData.push({ num, reqId: res.data.data.request_id }); await Order.create({ userId: String(chatId), number: num }); } 
@@ -955,7 +981,7 @@ async function triggerGetNumber(chatId, range, msgIdToEdit = null) {
             }
         } catch (err) {
             if (isDgd) {
-                console.log("❌ DGD ERROR:", err.response?.status, JSON.stringify(err.response?.data || err.message));
+                console.warn("❌ DGD ERROR:", err.response?.status || err.code, JSON.stringify(err.response?.data || err.message || ''));
             } else if (isMknetwork) {
                 logMkOnce('GETNUM', err);
             }
