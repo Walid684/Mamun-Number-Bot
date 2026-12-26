@@ -184,7 +184,7 @@ const DEFAULT_PANELS = [
     { name: 'Stexsms', apiUrl: 'https://api.2oo9.cloud/MXS47FLFX0U/tness/@public/api', apiKey: '', isActive: false },
     { name: 'Voltxsms', apiUrl: 'https://api.2oo9.cloud/MXS47FLFX0U/tnevs/@public/api', apiKey: '', isActive: false },
     { name: 'Zenexnetwork', apiUrl: 'https://api.zenexnetwork.com/v1', apiKey: '', isActive: false },
-    { name: 'Mknetwork', apiUrl: 'https://vlmknetwork.com/api/v3/public', apiKey: '', isActive: false },
+    { name: 'Mknetwork', apiUrl: 'https://v1mknetwork.com/api/v3/public', apiKey: '', isActive: false },
     { name: 'Lamix', apiUrl: 'https://panel.lamix.org/api/v1', apiKey: '', isActive: false },
     { name: 'FastXOtp', apiUrl: 'https://2eee7.com/@Access/@Bot/2eee7/@public/api', apiKey: '', isActive: false },
     { name: 'Xeron', apiUrl: 'http://xeron.network:8080', apiKey: '', isActive: false },
@@ -249,6 +249,15 @@ function clearScheduledTimers(key) {
         clearTimeout(list);
     }
     activeTimers.delete(key);
+}
+
+const mkErrorLogged = new Set();
+function logMkOnce(tag, err) {
+    const status = err?.response?.status || err?.code || 'ERR';
+    const key = `${tag}_${status}`;
+    if (mkErrorLogged.has(key)) return;
+    mkErrorLogged.add(key);
+    console.warn(`⚠️ MKNETWORK ${tag} (${status}):`, JSON.stringify(err?.response?.data || err?.message || ''));
 }
 
 // ==========================================
@@ -416,11 +425,12 @@ async function checkOTP_Ivasms(chatId, messageId, cleanNumber, rangeData, siteDa
 async function checkOTP_Mknetwork(chatId, messageId, cleanNumber, rangeData, siteData, requestId, panelConf) {
     let attempts = 0; const maxAttempts = 900; const settings = await Settings.findOne({ id: 'main' });
     const seenSmsIds = new Set(); let gotAtLeastOne = false;
+    const baseUrl = (panelConf.apiUrl || 'https://v1mknetwork.com/api/v3/public').replace('vlmknetwork.com', 'v1mknetwork.com');
     const timer = setInterval(async () => {
         attempts++;
         if (attempts >= maxAttempts) { clearInterval(activeTimers.get(cleanNumber)); activeTimers.delete(cleanNumber); await Order.updateMany({ number: String(cleanNumber), userId: { $in: [chatId, String(chatId), Number(chatId)] }, status: 'pending' }, { $set: { status: gotAtLeastOne ? 'completed' : 'timeout' } }); if (messageId && messageNumbersTracker.has(messageId)) { let tracker = messageNumbersTracker.get(messageId); tracker.numStatus[cleanNumber] = gotAtLeastOne ? 'success' : 'timeout'; updateMainMessage(chatId, messageId); } return; }
         try {
-            const res = await axios.post(`${panelConf.apiUrl}/check/status`, { request_ids: [parseInt(requestId)] }, { headers: { 'mknetwork-key': panelConf.apiKey, 'Content-Type': 'application/json' }, timeout: 3000 });
+            const res = await axios.post(`${baseUrl}/check/status`, { request_ids: [parseInt(requestId)] }, { headers: { 'mknetwork-key': panelConf.apiKey, 'Content-Type': 'application/json' }, timeout: 4000 });
             const results = res.data?.data?.results || [];
             const resultObj = results.find(r => r.request_id == requestId);
             if (!resultObj) return;
@@ -452,8 +462,8 @@ async function checkOTP_Mknetwork(chatId, messageId, cleanNumber, rangeData, sit
                     await Order.updateMany({ number: String(cleanNumber), userId: { $in: [chatId, String(chatId), Number(chatId)] }, status: 'pending' }, { $set: { status: 'completed' } });
                 }
             }
-        } catch (err) {}
-    }, 3000); activeTimers.set(cleanNumber, timer);
+        } catch (err) { logMkOnce('CHECK', err); }
+    }, 3500); activeTimers.set(cleanNumber, timer);
 }
 
 async function checkOTP_Dgdnetwork(chatId, messageId, cleanNumber, rangeData, siteData, panelConf) {
@@ -531,7 +541,7 @@ setInterval(async () => {
                 const isXeron = pLow === 'xeron';
 
                 if (isFastX) { apiHeaders = { 'X-API-Key': panel.apiKey }; consoleUrl = `${panel.apiUrl}/live-console?since=0&limit=55`; } 
-                else if (isMknetwork) { apiHeaders = { 'mknetwork-key': panel.apiKey }; consoleUrl = `${panel.apiUrl}/radar?limit=25`; } 
+                else if (isMknetwork) { const mkBase = (panel.apiUrl || 'https://v1mknetwork.com/api/v3/public').replace('vlmknetwork.com', 'v1mknetwork.com'); apiHeaders = { 'mknetwork-key': panel.apiKey }; consoleUrl = `${mkBase}/radar?limit=25`; } 
                 else if (isZenex) { apiHeaders = { 'mapikey': panel.apiKey }; consoleUrl = `${panel.apiUrl}/console`; }
                 else if (isXeron) { apiHeaders = {}; consoleUrl = `${panel.apiUrl}/${panel.apiKey}/@public/api/console`; }
                 else { apiHeaders = { 'mauthapi': panel.apiKey }; consoleUrl = `${panel.apiUrl}/console`; }
@@ -600,7 +610,7 @@ setInterval(async () => {
                         }
                     }
                 }
-            } catch (err) {}
+            } catch (err) { if (panel.name.toLowerCase() === 'mknetwork') logMkOnce('RADAR', err); }
         }
         isFirstConsolePoll = false;
     } catch (err) {}
@@ -907,7 +917,12 @@ async function triggerGetNumber(chatId, range, msgIdToEdit = null) {
     }
 
     let apiHeaders = {}; let reqPayload = {}; let reqUrl = `${panelConf.apiUrl}/getnum`;
-    if (isMknetwork) { apiHeaders = { 'mknetwork-key': panelConf.apiKey, 'Content-Type': 'application/json' }; reqPayload = { range: range.rid }; reqUrl = `${panelConf.apiUrl}/getnum/number`; } 
+    if (isMknetwork) {
+        const mkBase = (panelConf.apiUrl || 'https://v1mknetwork.com/api/v3/public').replace('vlmknetwork.com', 'v1mknetwork.com');
+        apiHeaders = { 'mknetwork-key': panelConf.apiKey, 'Content-Type': 'application/json' };
+        reqPayload = { range: String(range.rid).trim() };
+        reqUrl = `${mkBase}/getnum/number`;
+    } 
     else if (isZenex) { apiHeaders = { 'mapikey': panelConf.apiKey, 'Content-Type': 'application/json' }; reqPayload = { range: range.rid, is_national: false, remove_plus: false }; } 
     else if (isFastX) { apiHeaders = { 'X-API-Key': panelConf.apiKey, 'Content-Type': 'application/json' }; reqPayload = { range: range.rid }; }
     else if (isXeron) { apiHeaders = { 'Content-Type': 'application/json' }; reqPayload = { range: range.rid }; reqUrl = `${panelConf.apiUrl}/${panelConf.apiKey}/@public/api/getnum`; }
@@ -917,7 +932,7 @@ async function triggerGetNumber(chatId, range, msgIdToEdit = null) {
     const numbersData = []; 
     for (let i = 0; i < count; i++) {
         try {
-            const res = await axios.post(reqUrl, reqPayload, { headers: apiHeaders });
+            const res = await axios.post(reqUrl, reqPayload, { headers: apiHeaders, timeout: 6000 });
             if (isDgd) {
                 console.log("🔍 DGD RESPONSE:", JSON.stringify(res.data));
                 const rawNum = res.data?.number || res.data?.phone || res.data?.nomor || res.data?.data?.number || res.data?.data?.nomor || res.data?.data?.copy || res.data?.data?.full_number;
@@ -928,10 +943,14 @@ async function triggerGetNumber(chatId, range, msgIdToEdit = null) {
             } else if (res.data?.meta?.code === 200) {
                 if (isMknetwork) { const num = String(res.data.data.full_number || res.data.data.number).replace(/\D/g, ''); numbersData.push({ num, reqId: res.data.data.request_id }); await Order.create({ userId: String(chatId), number: num }); } 
                 else { const num = String(res.data.data.full_number || res.data.data.no_plus_number).replace(/\D/g, ''); numbersData.push({ num }); await Order.create({ userId: String(chatId), number: num }); }
+            } else if (isMknetwork) {
+                console.warn("⚠️ MKNETWORK GETNUM NON-200:", JSON.stringify(res.data));
             }
         } catch (err) {
             if (isDgd) {
                 console.log("❌ DGD ERROR:", err.response?.status, JSON.stringify(err.response?.data || err.message));
+            } else if (isMknetwork) {
+                logMkOnce('GETNUM', err);
             }
         }
     }
