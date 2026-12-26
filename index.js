@@ -87,10 +87,10 @@ function resolveMkBaseUrl(rawUrl) {
         .replace(/mknetworkbd\.com/gi, 'v1mknetwork.com')
         .replace(/vlmknetwork\.com/gi, 'v1mknetwork.com');
 }
-function resolveDgdBaseUrl(rawUrl) {
-    const clean = String(rawUrl || 'https://dgddigital.com/api/v1/user').trim().replace(/\/+$/, '');
-    if (/\/api\/v1\/user$/i.test(clean)) return clean;
-    if (/dgddigital\.com$/i.test(clean)) return `${clean}/api/v1/user`;
+function resolveSlBaseUrl(rawUrl) {
+    const clean = String(rawUrl || 'http://slvirtualnumber.com/api/v1/developer').trim().replace(/\/+$/, '');
+    if (/\/api\/v1\/developer$/i.test(clean)) return clean;
+    if (/slvirtualnumber\.com$/i.test(clean)) return `${clean}/api/v1/developer`;
     return clean;
 }
 function extractRealOTP(smsText) {
@@ -200,7 +200,7 @@ const DEFAULT_PANELS = [
     { name: 'Lamix', apiUrl: 'https://panel.lamix.org/api/v1', apiKey: '', isActive: false },
     { name: 'FastXOtp', apiUrl: 'https://2eee7.com/@Access/@Bot/2eee7/@public/api', apiKey: '', isActive: false },
     { name: 'Xeron', apiUrl: 'http://xeron.network:8080', apiKey: '', isActive: false },
-    { name: 'Dgdnetwork', apiUrl: 'https://dgddigital.com/api/v1/user', apiKey: '', isActive: false },
+    { name: 'Slvirtualnumber', apiUrl: 'http://slvirtualnumber.com/api/v1/developer', apiKey: '', isActive: false },
     { name: 'Ivasms', apiUrl: 'https://www.ivasms.com/api/v1', apiKey: '', isActive: false }
 ];
 
@@ -220,6 +220,17 @@ async function initSettings() {
             s.panels = DEFAULT_PANELS.map(p => p.name === 'Stexsms' ? { ...p, apiKey: process.env.PROVIDER_API_KEY || '', isActive: true } : p);
             s.globalOtpEnabled = false; updated = true;
         } else {
+            const dgdIdx = s.panels.findIndex(p => String(p.name).toLowerCase() === 'dgdnetwork');
+            const slExisting = s.panels.find(p => String(p.name).toLowerCase() === 'slvirtualnumber');
+            if (dgdIdx > -1) {
+                const oldDgd = s.panels[dgdIdx];
+                if (!slExisting) {
+                    s.panels[dgdIdx] = { name: 'Slvirtualnumber', apiUrl: 'http://slvirtualnumber.com/api/v1/developer', apiKey: oldDgd.apiKey || '', isActive: false };
+                } else {
+                    s.panels.splice(dgdIdx, 1);
+                }
+                updated = true;
+            }
             for (let dp of DEFAULT_PANELS) {
                 const existing = s.panels.find(p => p.name.toLowerCase() === dp.name.toLowerCase());
                 if (!existing) {
@@ -227,8 +238,8 @@ async function initSettings() {
                 } else if (dp.name === 'Mknetwork') {
                     const fixedUrl = resolveMkBaseUrl(existing.apiUrl);
                     if (existing.apiUrl !== fixedUrl) { existing.apiUrl = fixedUrl; updated = true; }
-                } else if (dp.name === 'Dgdnetwork') {
-                    const fixedUrl = resolveDgdBaseUrl(existing.apiUrl);
+                } else if (dp.name === 'Slvirtualnumber') {
+                    const fixedUrl = resolveSlBaseUrl(existing.apiUrl);
                     if (existing.apiUrl !== fixedUrl) { existing.apiUrl = fixedUrl; updated = true; }
                 }
             }
@@ -282,6 +293,7 @@ function logMkOnce(tag, err) {
 const activeTimers = new Map();
 const messageNumbersTracker = new Map();
 const ivasmsSessions = new Map();
+const rentalMetaMap = new Map();
 
 function updateMainMessage(chatId, messageId) {
     const tracker = messageNumbersTracker.get(messageId); if (!tracker) return;
@@ -481,33 +493,47 @@ async function checkOTP_Mknetwork(chatId, messageId, cleanNumber, rangeData, sit
     }, 3500); activeTimers.set(cleanNumber, timer);
 }
 
-async function checkOTP_Dgdnetwork(chatId, messageId, cleanNumber, rangeData, siteData, panelConf) {
+async function checkOTP_Slvirtualnumber(chatId, messageId, cleanNumber, rangeData, siteData, rentalId, panelConf) {
     let attempts = 0; const maxAttempts = 450; let gotAtLeastOne = false;
+    const seenMsgIds = new Set();
     const settings = await Settings.findOne({ id: 'main' });
-    const dgdBase = resolveDgdBaseUrl(panelConf.apiUrl);
+    const slBase = resolveSlBaseUrl(panelConf.apiUrl);
     const timer = setInterval(async () => {
         attempts++;
-        if (attempts >= maxAttempts) { clearInterval(activeTimers.get(cleanNumber)); activeTimers.delete(cleanNumber); await Order.updateMany({ number: String(cleanNumber), userId: { $in: [chatId, String(chatId), Number(chatId)] }, status: 'pending' }, { $set: { status: gotAtLeastOne ? 'completed' : 'timeout' } }); if (messageId && messageNumbersTracker.has(messageId)) { let tracker = messageNumbersTracker.get(messageId); tracker.numStatus[cleanNumber] = gotAtLeastOne ? 'success' : 'timeout'; updateMainMessage(chatId, messageId); } return; }
+        if (attempts >= maxAttempts) {
+            clearInterval(activeTimers.get(cleanNumber)); activeTimers.delete(cleanNumber); rentalMetaMap.delete(cleanNumber);
+            await Order.updateMany({ number: String(cleanNumber), userId: { $in: [chatId, String(chatId), Number(chatId)] }, status: 'pending' }, { $set: { status: gotAtLeastOne ? 'completed' : 'timeout' } });
+            if (messageId && messageNumbersTracker.has(messageId)) { let tracker = messageNumbersTracker.get(messageId); tracker.numStatus[cleanNumber] = gotAtLeastOne ? 'success' : 'timeout'; updateMainMessage(chatId, messageId); }
+            return;
+        }
         try {
-            const res = await axios.get(`${dgdBase}/checknum`, {
-                params: { nomor: cleanNumber },
+            const res = await axios.get(`${slBase}/check-otp/${encodeURIComponent(rentalId)}`, {
                 headers: { 'X-API-KEY': panelConf.apiKey, 'Accept': 'application/json' },
-                timeout: 5000,
-                validateStatus: (s) => (s >= 200 && s < 300) || s === 404
+                timeout: 5000
             });
-            if (res.status === 404 || res.data?.ok === false) return;
             const d = res.data?.data;
-            if (res.data?.ok && d) {
+            if (res.data?.status === 'success' && d) {
                 const status = String(d.status || '').toUpperCase();
-                if (status === 'SUKSES' && d.kode_otp) {
-                    gotAtLeastOne = true;
-                    clearInterval(activeTimers.get(cleanNumber)); activeTimers.delete(cleanNumber);
-                    if (messageId && messageNumbersTracker.has(messageId)) { let tracker = messageNumbersTracker.get(messageId); tracker.numStatus[cleanNumber] = 'success'; updateMainMessage(chatId, messageId); }
-                    await Order.updateMany({ number: String(cleanNumber), userId: { $in: [chatId, String(chatId), Number(chatId)] }, status: 'pending' }, { $set: { status: 'completed' } });
-                    let userRecord = await User.findOne({ telegramId: String(chatId) }); if(userRecord) { userRecord.balance = parseFloat((userRecord.balance + (settings.otpRate || 1)).toFixed(2)); await userRecord.save(); }
-                    await sendOtpSuccess(chatId, cleanNumber, String(d.kode_otp), rangeData, siteData, settings);
-                } else if (status === 'EXPIRED') {
-                    clearInterval(activeTimers.get(cleanNumber)); activeTimers.delete(cleanNumber);
+                if (status === 'RECEIVED' || d.otpCode || d.fullSms || (Array.isArray(d.messages) && d.messages.length > 0)) {
+                    const msgList = Array.isArray(d.messages) && d.messages.length > 0
+                        ? d.messages
+                        : [{ id: d.receivedAt || d.otpCode || d.fullSms, fullSms: d.fullSms || d.otpCode, senderCli: d.service || '' }];
+                    let deliveredNew = false;
+                    for (let m of msgList) {
+                        const sig = String(m.id || `${m.receivedAt || ''}_${m.fullSms || m.otpCode || ''}`);
+                        const smsText = String(m.fullSms || m.otpCode || d.fullSms || d.otpCode || '');
+                        if (smsText && !seenMsgIds.has(sig)) {
+                            seenMsgIds.add(sig); deliveredNew = true; gotAtLeastOne = true;
+                            let userRecord = await User.findOne({ telegramId: String(chatId) }); if (userRecord) { userRecord.balance = parseFloat((userRecord.balance + (settings.otpRate || 1)).toFixed(2)); await userRecord.save(); }
+                            await sendOtpSuccess(chatId, cleanNumber, smsText, rangeData, siteData || (m.senderCli ? { name: String(m.senderCli).toLowerCase() } : null), settings);
+                        }
+                    }
+                    if (deliveredNew) {
+                        if (messageId && messageNumbersTracker.has(messageId)) { let tracker = messageNumbersTracker.get(messageId); tracker.numStatus[cleanNumber] = 'success'; updateMainMessage(chatId, messageId); }
+                        await Order.updateMany({ number: String(cleanNumber), userId: { $in: [chatId, String(chatId), Number(chatId)] }, status: 'pending' }, { $set: { status: 'completed' } });
+                    }
+                } else if (status === 'EXPIRED' || status === 'CANCELLED') {
+                    clearInterval(activeTimers.get(cleanNumber)); activeTimers.delete(cleanNumber); rentalMetaMap.delete(cleanNumber);
                     await Order.updateMany({ number: String(cleanNumber), userId: { $in: [chatId, String(chatId), Number(chatId)] }, status: 'pending' }, { $set: { status: gotAtLeastOne ? 'completed' : 'timeout' } });
                     if (messageId && messageNumbersTracker.has(messageId)) { let tracker = messageNumbersTracker.get(messageId); tracker.numStatus[cleanNumber] = gotAtLeastOne ? 'success' : 'timeout'; updateMainMessage(chatId, messageId); }
                 }
@@ -553,7 +579,7 @@ const consoleCache = new Set(); let isFirstConsolePoll = true;
 setInterval(async () => {
     try {
         const settings = await Settings.findOne({ id: 'main' }); if (!settings || !settings.otpGroupId || !settings.globalOtpEnabled) return;
-        const activePanels = settings.panels.filter(p => p.isActive && p.apiKey && !['lamix', 'dgdnetwork', 'ivasms'].includes(p.name.toLowerCase()));
+        const activePanels = settings.panels.filter(p => p.isActive && p.apiKey && !['lamix', 'ivasms'].includes(p.name.toLowerCase()));
         
         for (let panel of activePanels) {
             try {
@@ -563,9 +589,11 @@ setInterval(async () => {
                 const isMknetwork = pLow === 'mknetwork';
                 const isZenex = pLow === 'zenexnetwork';
                 const isXeron = pLow === 'xeron';
+                const isSl = pLow === 'slvirtualnumber';
 
                 if (isFastX) { apiHeaders = { 'X-API-Key': panel.apiKey }; consoleUrl = `${panel.apiUrl}/live-console?since=0&limit=55`; } 
                 else if (isMknetwork) { const mkBase = resolveMkBaseUrl(panel.apiUrl); apiHeaders = { 'mknetwork-key': panel.apiKey }; consoleUrl = `${mkBase}/radar?limit=25`; } 
+                else if (isSl) { const slBase = resolveSlBaseUrl(panel.apiUrl); apiHeaders = { 'X-API-KEY': panel.apiKey, 'Accept': 'application/json' }; consoleUrl = `${slBase}/live-console?limit=50`; }
                 else if (isZenex) { apiHeaders = { 'mapikey': panel.apiKey }; consoleUrl = `${panel.apiUrl}/console`; }
                 else if (isXeron) { apiHeaders = {}; consoleUrl = `${panel.apiUrl}/${panel.apiKey}/@public/api/console`; }
                 else { apiHeaders = { 'mauthapi': panel.apiKey }; consoleUrl = `${panel.apiUrl}/console`; }
@@ -578,6 +606,21 @@ setInterval(async () => {
                         hits = res.data.data.feed.map(f => {
                             let rangePrefix = String(f.number).split('*')[0].replace(/\D/g, '');
                             return { time: f.time || Date.now(), range: rangePrefix, sid: 'AUTO', message: f.otp, sms: f.otp };
+                        });
+                    }
+                } else if (isSl) {
+                    if (res.data?.status === 'success' && Array.isArray(res.data?.data)) {
+                        hits = res.data.data.map(x => {
+                            const cleanNum = String(x.maskedNumber || x.rangePrefix || '').replace(/\D/g, '');
+                            return {
+                                time: x.receivedAt || x.id || Date.now(),
+                                range: String(x.rangePrefix || cleanNum),
+                                number: cleanNum,
+                                sid: x.service || 'AUTO',
+                                message: x.rawSnippet || x.otpCode || '',
+                                sms: x.rawSnippet || x.otpCode || '',
+                                hidden: true
+                            };
                         });
                     }
                 } else if (isFastX) {
@@ -607,7 +650,7 @@ setInterval(async () => {
                             
                             if (!isFirstConsolePoll) {
                                 let rawMsg = String(hit.message || hit.sms || '');
-                                let isMkHidden = isMknetwork && rawMsg.includes('*');
+                                let isMkHidden = (isMknetwork && rawMsg.includes('*')) || Boolean(hit.hidden);
                                 
                                 const siteData = await detectSiteData(rawMsg, hit.sid || hit.platform || 'AUTO'); 
                                 const autoSiteEmojiId = siteData ? siteData.icon : CUSTOM_EMOJIS.UI_ELEMENTS.DEFAULT_SITE; 
@@ -913,7 +956,7 @@ async function triggerGetNumber(chatId, range, msgIdToEdit = null) {
     const isIvasms = pLow === 'ivasms';
     const isFastX = pLow === 'fastxotp';
     const isXeron = pLow === 'xeron';
-    const isDgd = pLow === 'dgdnetwork';
+    const isSl = pLow === 'slvirtualnumber';
 
     let currentMsgId = msgIdToEdit;
     if (currentMsgId) { await bot.editMessageText(`<b>${tge(CUSTOM_EMOJIS.UI_ELEMENTS.LOADING, '🔄')} GENERATING NUMBER...</b>`, { chat_id: chatId, message_id: currentMsgId, parse_mode: 'HTML' }).catch(()=>{}); } 
@@ -950,11 +993,14 @@ async function triggerGetNumber(chatId, range, msgIdToEdit = null) {
     else if (isZenex) { apiHeaders = { 'mapikey': panelConf.apiKey, 'Content-Type': 'application/json' }; reqPayload = { range: range.rid, is_national: false, remove_plus: false }; } 
     else if (isFastX) { apiHeaders = { 'X-API-Key': panelConf.apiKey, 'Content-Type': 'application/json' }; reqPayload = { range: range.rid }; }
     else if (isXeron) { apiHeaders = { 'Content-Type': 'application/json' }; reqPayload = { range: range.rid }; reqUrl = `${panelConf.apiUrl}/${panelConf.apiKey}/@public/api/getnum`; }
-    else if (isDgd) {
-        const dgdBase = resolveDgdBaseUrl(panelConf.apiUrl);
+    else if (isSl) {
+        const slBase = resolveSlBaseUrl(panelConf.apiUrl);
         apiHeaders = { 'X-API-KEY': panelConf.apiKey, 'Content-Type': 'application/json', 'Accept': 'application/json' };
-        reqPayload = { range: String(range.rid).trim(), is_national: false, remove_plus: false };
-        reqUrl = `${dgdBase}/getnum`;
+        const rawRid = String(range.rid || '').trim();
+        const countryCode = (range.countryShortName && range.countryShortName.toLowerCase() !== 'auto') ? range.countryShortName.toUpperCase() : undefined;
+        const serviceName = (range.siteName && range.siteName.toLowerCase() !== 'auto') ? range.siteName.toUpperCase() : 'ANY (All Services)';
+        reqPayload = { service: serviceName, ...(countryCode ? { countryCode } : {}), ...(rawRid ? { rangePrefix: rawRid } : {}) };
+        reqUrl = `${slBase}/rent`;
     }
     else { apiHeaders = { 'mauthapi': panelConf.apiKey }; reqPayload = { rid: range.rid }; }
 
@@ -962,16 +1008,17 @@ async function triggerGetNumber(chatId, range, msgIdToEdit = null) {
     for (let i = 0; i < count; i++) {
         try {
             const res = await axios.post(reqUrl, reqPayload, { headers: apiHeaders, timeout: 8000 });
-            if (isDgd) {
-                const rawNum = res.data?.number || res.data?.phone || res.data?.nomor || res.data?.data?.number || res.data?.data?.copy || res.data?.data?.nomor || res.data?.data?.full_number;
-                if (rawNum && res.data?.ok !== false) {
+            if (isSl) {
+                const d = res.data?.data;
+                const rawNum = d?.phoneNumber || d?.number || res.data?.phoneNumber || '';
+                if (res.data?.status === 'success' && rawNum) {
                     const num = String(rawNum).replace(/\D/g, '');
                     if (num.length >= 6) {
-                        numbersData.push({ num });
+                        numbersData.push({ num, rentalId: d?.rentalId || '' });
                         await Order.create({ userId: String(chatId), number: num });
                     }
                 } else {
-                    console.warn("⚠️ DGD GETNUM FAILED:", res.status, JSON.stringify(res.data || ''));
+                    console.warn("⚠️ SL RENT FAILED:", res.status, JSON.stringify(res.data || ''));
                 }
             } else if (res.data?.meta?.code === 200) {
                 if (isMknetwork) { const num = String(res.data.data.full_number || res.data.data.number).replace(/\D/g, ''); numbersData.push({ num, reqId: res.data.data.request_id }); await Order.create({ userId: String(chatId), number: num }); } 
@@ -980,8 +1027,8 @@ async function triggerGetNumber(chatId, range, msgIdToEdit = null) {
                 console.warn("⚠️ MKNETWORK GETNUM NON-200:", JSON.stringify(res.data));
             }
         } catch (err) {
-            if (isDgd) {
-                console.warn("❌ DGD ERROR:", err.response?.status || err.code, JSON.stringify(err.response?.data || err.message || ''));
+            if (isSl) {
+                console.warn("❌ SL ERROR:", err.response?.status || err.code, JSON.stringify(err.response?.data || err.message || ''));
             } else if (isMknetwork) {
                 logMkOnce('GETNUM', err);
             }
@@ -999,7 +1046,10 @@ async function triggerGetNumber(chatId, range, msgIdToEdit = null) {
 
     for (let item of numbersData) {
         if (isMknetwork) checkOTP_Mknetwork(chatId, currentMsgId, item.num, range, siteData, item.reqId, panelConf);
-        else if (isDgd) checkOTP_Dgdnetwork(chatId, currentMsgId, item.num, range, siteData, panelConf);
+        else if (isSl) {
+            if (item.rentalId) rentalMetaMap.set(item.num, { rentalId: item.rentalId, panelName: panelConf.name });
+            checkOTP_Slvirtualnumber(chatId, currentMsgId, item.num, range, siteData, item.rentalId, panelConf);
+        }
         else checkOTP(chatId, currentMsgId, item.num, range, siteData);
     }
 }
@@ -1172,11 +1222,31 @@ bot.on('callback_query', async (query) => {
             if (ivasmsSessions.has(sessKey)) ivasmsSessions.get(sessKey).cancelled = true;
             ivasmsSessions.delete(sessKey);
             clearScheduledTimers(targetNum);
+            const meta = rentalMetaMap.get(targetNum);
+            rentalMetaMap.delete(targetNum);
+            if (meta?.rentalId) {
+                const slConf = settings.panels.find(p => p.name.toLowerCase() === 'slvirtualnumber');
+                if (slConf?.apiKey) {
+                    const slBase = resolveSlBaseUrl(slConf.apiUrl);
+                    axios.post(`${slBase}/cancel/${encodeURIComponent(meta.rentalId)}`, {}, { headers: { 'X-API-KEY': slConf.apiKey, 'Accept': 'application/json' }, timeout: 5000 }).catch(()=>{});
+                }
+            }
+        } else if (!isAgain && messageNumbersTracker.has(msgId)) {
+            const tr = messageNumbersTracker.get(msgId);
+            const slConf = settings.panels.find(p => p.name.toLowerCase() === 'slvirtualnumber');
+            const slBase = slConf ? resolveSlBaseUrl(slConf.apiUrl) : '';
+            for (let numKey of Object.keys(tr.numStatus || {})) {
+                const meta = rentalMetaMap.get(numKey);
+                rentalMetaMap.delete(numKey);
+                if (meta?.rentalId && slConf?.apiKey) {
+                    axios.post(`${slBase}/cancel/${encodeURIComponent(meta.rentalId)}`, {}, { headers: { 'X-API-KEY': slConf.apiKey, 'Accept': 'application/json' }, timeout: 5000 }).catch(()=>{});
+                }
+            }
         }
         let range;
         try {
             if (id.startsWith('temp-')) { const tParts = id.split('-'); range = { _id: id, rid: tParts[1], countryShortName: 'AUTO', siteName: tParts[2] || 'AUTO', panel: tParts.slice(3).join('-') || 'Stexsms' }; } 
-            else if (id.startsWith('temp_')) { const tParts = id.split('_'); range = { _id: id, rid: tParts[1], countryShortName: 'AUTO', siteName: tParts[2] || 'AUTO', panel: 'Stexsms' }; } 
+            else if (id.startsWith('temp_')) { const tParts = id.split('_'); range = { _id: id, rid: tParts[1], countryShortName: 'AUTO', siteName: tParts.slice(2).join('_') || 'AUTO', panel: 'Stexsms' }; } 
             else { range = await Range.findById(id); }
         } catch(e) {}
         if (!range) return bot.answerCallbackQuery(query.id, { text: "Range error.", show_alert: true });
