@@ -140,7 +140,7 @@ const DEFAULT_PANELS = [
     { name: 'Stexsms', apiUrl: 'https://api.2oo9.cloud/MXS47FLFX0U/tness/@public/api', apiKey: '', isActive: false },
     { name: 'Voltxsms', apiUrl: 'https://api.2oo9.cloud/MXS47FLFX0U/tnevs/@public/api', apiKey: '', isActive: false },
     { name: 'Zenexnetwork', apiUrl: 'https://api.zenexnetwork.com/v1', apiKey: '', isActive: false },
-    { name: 'Mknetwork', apiUrl: 'https://mknetworkbd.com/api/v3/public', apiKey: '', isActive: false },
+    { name: 'Mknetwork', apiUrl: 'https://v1mknetwork.com/api/v3/public', apiKey: '', isActive: false },
     { name: 'Lamix', apiUrl: 'https://panel.lamix.org/api/v1', apiKey: '', isActive: false },
     { name: 'FastXOtp', apiUrl: 'https://2eee7.com/@Access/@Bot/2eee7/@public/api', apiKey: '', isActive: false },
     { name: 'Xeron', apiUrl: 'http://xeron.network:8080', apiKey: '', isActive: false },
