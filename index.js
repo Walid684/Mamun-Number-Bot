@@ -6,6 +6,7 @@ const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const XLSX = require('xlsx');
 
 // ==========================================
 // 0. MASTER SITES JSON DATA
@@ -73,7 +74,7 @@ function generateTOTP(secret) {
 // ==========================================
 // COUNTRY CODE MAPPING
 // ==========================================
-const COUNTRY_CODES = { "1": "US", "7": "RU", "20": "EG", "27": "ZA", "31": "NL", "32": "BE", "33": "FR", "34": "ES", "39": "IT", "40": "RO", "44": "GB", "49": "DE", "60": "MY", "61": "AU", "62": "ID", "63": "PH", "64": "NZ", "65": "SG", "66": "TH", "81": "JP", "82": "KR", "84": "VN", "86": "CN", "90": "TR", "91": "IN", "92": "PK", "93": "AF", "94": "LK", "95": "MM", "98": "IR", "212": "MA", "213": "DZ", "216": "TN", "218": "LY", "220": "GM", "221": "SN", "222": "MR", "223": "ML", "224": "GN", "225": "CI", "226": "BF", "227": "NE", "228": "TG", "229": "BJ", "230": "MU", "231": "LR", "232": "SL", "233": "GH", "234": "NG", "235": "TD", "236": "CF", "237": "CM", "242": "CG", "243": "CD", "244": "AO", "250": "RW", "251": "ET", "252": "SO", "253": "DJ", "254": "KE", "255": "TZ", "256": "UG", "257": "BI", "260": "ZM", "261": "MG", "262": "RE", "263": "ZW", "264": "NA", "265": "MW", "266": "LS", "267": "BW", "268": "SZ", "351": "PT", "353": "IE", "358": "FI", "380": "UA", "382": "ME", "420": "CZ", "421": "SK", "441": "BM", "501": "BZ", "502": "GT", "503": "SV", "504": "HN", "505": "NI", "506": "CR", "507": "PA", "509": "HT", "591": "BO", "593": "EC", "595": "PY", "598": "UY", "880": "BD", "966": "SA", "971": "AE", "972": "IL", "977": "NP", "992": "TJ", "993": "TM", "994": "AZ", "995": "GE", "996": "KG", "998": "UZ" };
+const COUNTRY_CODES = { "1": "US", "7": "RU", "20": "EG", "27": "ZA", "31": "NL", "32": "BE", "33": "FR", "34": "ES", "39": "IT", "40": "RO", "44": "GB", "49": "DE", "60": "MY", "61": "AU", "62": "ID", "63": "PH", "64": "NZ", "65": "SG", "66": "TH", "81": "JP", "82": "KR", "84": "VN", "86": "CN", "90": "TR", "91": "IN", "92": "PK", "93": "AF", "94": "LK", "95": "MM", "98": "IR", "212": "MA", "213": "DZ", "216": "TN", "218": "LY", "220": "GM", "221": "SN", "222": "MR", "223": "ML", "224": "GN", "225": "CI", "226": "BF", "227": "NE", "228": "TG", "229": "BJ", "230": "MU", "231": "LR", "232": "SL", "233": "GH", "234": "NG", "235": "TD", "236": "CF", "237": "CM", "242": "CG", "243": "CD", "244": "AO", "250": "RW", "251": "ET", "252": "SO", "253": "DJ", "254": "KE", "255": "TZ", "256": "UG", "257": "BI", "258": "MZ", "260": "ZM", "261": "MG", "262": "RE", "263": "ZW", "264": "NA", "265": "MW", "266": "LS", "267": "BW", "268": "SZ", "351": "PT", "353": "IE", "358": "FI", "380": "UA", "382": "ME", "420": "CZ", "421": "SK", "441": "BM", "501": "BZ", "502": "GT", "503": "SV", "504": "HN", "505": "NI", "506": "CR", "507": "PA", "509": "HT", "591": "BO", "593": "EC", "595": "PY", "598": "UY", "880": "BD", "966": "SA", "971": "AE", "972": "IL", "977": "NP", "992": "TJ", "993": "TM", "994": "AZ", "995": "GE", "996": "KG", "998": "UZ" };
 function getCountryShortName(numberStr) { let num = String(numberStr).replace(/\D/g, ''); for (let i = 4; i >= 1; i--) { let prefix = num.substring(0, i); if (COUNTRY_CODES[prefix]) return COUNTRY_CODES[prefix]; } return "UN"; }
 function getStandardFlag(countryCode) { if (!countryCode || countryCode === 'UN' || countryCode === 'AUTO') return '🌍'; const code = countryCode.toUpperCase(); if (code.length !== 2 || !/^[A-Z]{2}$/.test(code)) return '🌍'; const offset = 127397; return String.fromCodePoint(code.charCodeAt(0) + offset, code.charCodeAt(1) + offset); }
 
@@ -89,6 +90,31 @@ function extractRealOTP(smsText) {
     const sixDigit = text.match(/\b\d{6}\b/g); if (sixDigit) { const valid = sixDigit.filter(m => !/^0+$/.test(m)); if (valid.length) return valid[0]; }
     const allMatches = text.match(/\b\d{4,8}\b/g); if (allMatches) { const validMatches = allMatches.filter(m => !/^0+$/.test(m)); if (validMatches.length > 0) return validMatches[0]; }
     return "CODE FOUND";
+}
+
+// iVASMS .xlsx Parser (Range | Number | A2P | P2P starting from row 4)
+function parseIvasmsXlsx(buffer) {
+    const wb = XLSX.read(buffer, { type: 'buffer' });
+    const sheetName = wb.SheetNames[0];
+    const sheet = wb.Sheets[sheetName];
+    const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
+    const numbers = [];
+    let rangeLabel = '';
+
+    for (let i = 0; i < rows.length; i++) {
+        const row = rows[i] || [];
+        const colA = String(row[0] ?? '').trim();
+        const colB = String(row[1] ?? '').trim();
+        if (colA.toLowerCase() === 'range' && colB.toLowerCase() === 'number') continue;
+        if (colA.toLowerCase().includes('ivas sms')) continue;
+
+        const digits = colB.replace(/\D/g, '');
+        if (digits.length >= 7) {
+            numbers.push(digits);
+            if (!rangeLabel && colA) rangeLabel = colA;
+        }
+    }
+    return { numbers, rangeLabel };
 }
 
 // ==========================================
@@ -115,6 +141,24 @@ const ADMIN_IDS = process.env.ADMIN_ID ? String(process.env.ADMIN_ID).split(',')
 function isAdmin(chatId) { return ADMIN_IDS.includes(parseInt(chatId)); }
 let botInfo = {}; bot.getMe().then(info => { botInfo = info; console.log(`🤖 Bot Username: @${botInfo.username}`); });
 
+process.on('unhandledRejection', (err) => {
+    const code = err?.code || err?.cause?.code || '';
+    if (code === 'ECONNRESET' || code === 'ETIMEDOUT' || code === 'EAI_AGAIN') {
+        console.warn(`⚠️ Network transient error (${code}) ignored.`);
+        return;
+    }
+    console.error('❌ Unhandled Rejection:', err);
+});
+
+bot.on('polling_error', (err) => {
+    const code = err?.code || '';
+    if (code === 'EFATAL' || code === 'ECONNRESET' || code === 'ETIMEDOUT') {
+        console.warn(`⚠️ Polling transient error: ${code}`);
+        return;
+    }
+    console.error('❌ Polling Error:', err.message || err);
+});
+
 // ==========================================
 // MONGODB SCHEMAS 
 // ==========================================
@@ -140,11 +184,12 @@ const DEFAULT_PANELS = [
     { name: 'Stexsms', apiUrl: 'https://api.2oo9.cloud/MXS47FLFX0U/tness/@public/api', apiKey: '', isActive: false },
     { name: 'Voltxsms', apiUrl: 'https://api.2oo9.cloud/MXS47FLFX0U/tnevs/@public/api', apiKey: '', isActive: false },
     { name: 'Zenexnetwork', apiUrl: 'https://api.zenexnetwork.com/v1', apiKey: '', isActive: false },
-    { name: 'Mknetwork', apiUrl: 'https://v1mknetwork.com/api/v3/public', apiKey: '', isActive: false },
+    { name: 'Mknetwork', apiUrl: 'https://vlmknetwork.com/api/v3/public', apiKey: '', isActive: false },
     { name: 'Lamix', apiUrl: 'https://panel.lamix.org/api/v1', apiKey: '', isActive: false },
     { name: 'FastXOtp', apiUrl: 'https://2eee7.com/@Access/@Bot/2eee7/@public/api', apiKey: '', isActive: false },
     { name: 'Xeron', apiUrl: 'http://xeron.network:8080', apiKey: '', isActive: false },
-    { name: 'Dgdnetwork', apiUrl: 'https://dgddigital.com/api/v1/user', apiKey: '', isActive: false }
+    { name: 'Dgdnetwork', apiUrl: 'https://dgddigital.com/api/v1/user', apiKey: '', isActive: false },
+    { name: 'Ivasms', apiUrl: 'https://www.ivasms.com/api/v1', apiKey: '', isActive: false }
 ];
 
 const SettingsSchema = new mongoose.Schema({ 
@@ -164,8 +209,11 @@ async function initSettings() {
             s.globalOtpEnabled = false; updated = true;
         } else {
             for (let dp of DEFAULT_PANELS) {
-                if (!s.panels.find(p => p.name.toLowerCase() === dp.name.toLowerCase())) {
+                const existing = s.panels.find(p => p.name.toLowerCase() === dp.name.toLowerCase());
+                if (!existing) {
                     s.panels.push(dp); updated = true;
+                } else if (dp.name === 'Mknetwork' && existing.apiUrl !== dp.apiUrl) {
+                    existing.apiUrl = dp.apiUrl; updated = true;
                 }
             }
         }
@@ -192,21 +240,37 @@ async function checkForceChannels(chatId) {
     return true;
 }
 
+function clearScheduledTimers(key) {
+    const list = activeTimers.get(key);
+    if (Array.isArray(list)) {
+        list.forEach(t => clearTimeout(t));
+    } else if (list) {
+        clearInterval(list);
+        clearTimeout(list);
+    }
+    activeTimers.delete(key);
+}
+
 // ==========================================
 // OTP POLLING CORE
 // ==========================================
 const activeTimers = new Map();
 const messageNumbersTracker = new Map();
+const ivasmsSessions = new Map();
 
 function updateMainMessage(chatId, messageId) {
     const tracker = messageNumbersTracker.get(messageId); if (!tracker) return;
     let allTimeout = true; let anyWaiting = false;
     const buttons = []; const siteEmojiId = tracker.siteData ? tracker.siteData.icon : CUSTOM_EMOJIS.UI_ELEMENTS.DEFAULT_SITE;
+    const isIvasmsTracker = String(tracker.rangeData?.panel || '').toLowerCase() === 'ivasms';
 
     for (let num in tracker.numStatus) {
         let status = tracker.numStatus[num]; if (status !== 'timeout') allTimeout = false; if (status === 'waiting') anyWaiting = true;
         let btnEmoji = siteEmojiId; if (status === 'success') btnEmoji = CUSTOM_EMOJIS.UI_ELEMENTS.SUCCESS; if (status === 'timeout') btnEmoji = CUSTOM_EMOJIS.UI_ELEMENTS.TIMEOUT;
         buttons.push([{ text: `📱 +${num}`, copy_text: { text: `+${num}` }, style: "primary", icon_custom_emoji_id: btnEmoji }]);
+        if (isIvasmsTracker) {
+            buttons.push([{ text: '📩 OTP CHECK', callback_data: `iv_chk_${messageId}_${num}`, style: "success", icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.SMS }]);
+        }
     }
     const nums = Object.keys(tracker.numStatus);
     if (nums.length === 1) { buttons.push([ { text: '🔄 CHANGE', callback_data: `change_num_${tracker.rangeData._id}_${nums[0]}`, style: "danger", icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.CHANGE }, { text: '👥 GROUP', url: tracker.settingsLink || 'https://t.me/your_otp_group', style: "success", icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.GROUP } ]); } 
@@ -221,7 +285,6 @@ function updateMainMessage(chatId, messageId) {
     if (!anyWaiting) messageNumbersTracker.delete(messageId);
 }
 
-// Common Success Notification Helper
 async function sendOtpSuccess(chatId, cleanNumber, otpMsgText, rangeData, siteData, settings) {
     let detectedShort = getCountryShortName(cleanNumber);
     const dynFlagDb = loadFlags().find(f => f.countryShortName === detectedShort.toLowerCase());
@@ -252,9 +315,6 @@ async function sendOtpSuccess(chatId, cleanNumber, otpMsgText, rangeData, siteDa
     }
 }
 
-// ------------------------------------------
-// LAMIX Specific Checker
-// ------------------------------------------
 async function checkOTP_Lamix(chatId, messageId, cleanNumber, rangeData, siteData, panelConf) {
     let attempts = 0; const maxAttempts = 300; const settings = await Settings.findOne({ id: 'main' });
     const seenMessageIds = new Set(); let gotAtLeastOne = false;
@@ -284,35 +344,120 @@ async function checkOTP_Lamix(chatId, messageId, cleanNumber, rangeData, siteDat
     }, 3000); activeTimers.set(cleanNumber, timer);
 }
 
-// ------------------------------------------
-// MKNETWORK Specific Checker
-// ------------------------------------------
+async function fetchIvasmsMessagesOnce(cleanNumber, panelConf) {
+    const res = await axios.get(`${panelConf.apiUrl}/messages`, {
+        params: { number: cleanNumber, per_page: 20 },
+        headers: { 'Authorization': `Bearer ${panelConf.apiKey}`, 'Accept': 'application/json' },
+        timeout: 6000
+    });
+    const msgs = res.data?.data || [];
+    return (res.data?.success && Array.isArray(msgs)) ? msgs : [];
+}
+
+async function processIvasmsMessages(chatId, messageId, cleanNumber, rangeData, siteData, settings, msgs, seenSigs) {
+    let foundNew = false;
+    for (let m of msgs) {
+        const sig = `${m.received_at || ''}_${m.source || ''}_${m.message || ''}`;
+        if (!seenSigs.has(sig) && m.message) {
+            seenSigs.add(sig); foundNew = true;
+            if (messageId && messageNumbersTracker.has(messageId)) { let tracker = messageNumbersTracker.get(messageId); tracker.numStatus[cleanNumber] = 'success'; updateMainMessage(chatId, messageId); }
+            await Order.updateMany({ number: String(cleanNumber), userId: { $in: [chatId, String(chatId), Number(chatId)] }, status: 'pending' }, { $set: { status: 'completed' } });
+            let userRecord = await User.findOne({ telegramId: String(chatId) }); if(userRecord) { userRecord.balance = parseFloat((userRecord.balance + (settings.otpRate || 1)).toFixed(2)); await userRecord.save(); }
+            await sendOtpSuccess(chatId, cleanNumber, String(m.message), rangeData, siteData || (m.source ? { name: String(m.source).toLowerCase() } : null), settings);
+        }
+    }
+    return foundNew;
+}
+
+async function checkOTP_Ivasms(chatId, messageId, cleanNumber, rangeData, siteData, panelConf) {
+    const sessionKey = `${messageId}_${cleanNumber}`;
+    const session = { chatId, messageId, cleanNumber, rangeData, siteData, panelConf, seenSigs: new Set(), gotAtLeastOne: false, backoffUntil: 0, cancelled: false };
+    ivasmsSessions.set(sessionKey, session);
+    clearScheduledTimers(cleanNumber);
+
+    // 5 polls per minute at 20s, 30s, 40s, 50s, 60s for 15 minutes
+    const offsetsSec = [];
+    for (let cycle = 0; cycle < 15; cycle++) {
+        const base = cycle * 60;
+        offsetsSec.push(base + 20, base + 30, base + 40, base + 50, base + 60);
+    }
+
+    const handles = offsetsSec.map((sec, idx) => setTimeout(async () => {
+        if (session.cancelled) return;
+        const isLast = idx === offsetsSec.length - 1;
+        if (Date.now() >= session.backoffUntil) {
+            try {
+                const settings = await Settings.findOne({ id: 'main' });
+                const msgs = await fetchIvasmsMessagesOnce(cleanNumber, panelConf);
+                if (msgs.length > 0) {
+                    const gotNew = await processIvasmsMessages(chatId, messageId, cleanNumber, rangeData, siteData, settings, msgs, session.seenSigs);
+                    if (gotNew) session.gotAtLeastOne = true;
+                }
+            } catch (err) {
+                if (err.response?.status === 429) {
+                    const retrySec = parseInt(err.response?.headers?.['retry-after'] || err.response?.data?.retry_after || 15, 10);
+                    session.backoffUntil = Date.now() + (isNaN(retrySec) ? 15 : Math.min(retrySec, 60)) * 1000;
+                    console.log(`⚠️ iVASMS Rate Limit (429) - backing off ${retrySec || 15}s`);
+                }
+            }
+        }
+        if (isLast && !session.cancelled) {
+            clearScheduledTimers(cleanNumber);
+            ivasmsSessions.delete(sessionKey);
+            await BulkNumber.deleteOne({ number: cleanNumber });
+            await Order.updateMany({ number: String(cleanNumber), userId: { $in: [chatId, String(chatId), Number(chatId)] }, status: 'pending' }, { $set: { status: session.gotAtLeastOne ? 'completed' : 'timeout' } });
+            if (messageId && messageNumbersTracker.has(messageId)) { let tracker = messageNumbersTracker.get(messageId); tracker.numStatus[cleanNumber] = session.gotAtLeastOne ? 'success' : 'timeout'; updateMainMessage(chatId, messageId); }
+        }
+    }, sec * 1000));
+
+    activeTimers.set(cleanNumber, handles);
+}
+
 async function checkOTP_Mknetwork(chatId, messageId, cleanNumber, rangeData, siteData, requestId, panelConf) {
     let attempts = 0; const maxAttempts = 900; const settings = await Settings.findOne({ id: 'main' });
+    const seenSmsIds = new Set(); let gotAtLeastOne = false;
     const timer = setInterval(async () => {
         attempts++;
-        if (attempts >= maxAttempts) { clearInterval(activeTimers.get(cleanNumber)); activeTimers.delete(cleanNumber); await Order.updateMany({ number: String(cleanNumber), userId: { $in: [chatId, String(chatId), Number(chatId)] }, status: 'pending' }, { $set: { status: 'timeout' } }); if (messageId && messageNumbersTracker.has(messageId)) { let tracker = messageNumbersTracker.get(messageId); tracker.numStatus[cleanNumber] = 'timeout'; updateMainMessage(chatId, messageId); } return; }
+        if (attempts >= maxAttempts) { clearInterval(activeTimers.get(cleanNumber)); activeTimers.delete(cleanNumber); await Order.updateMany({ number: String(cleanNumber), userId: { $in: [chatId, String(chatId), Number(chatId)] }, status: 'pending' }, { $set: { status: gotAtLeastOne ? 'completed' : 'timeout' } }); if (messageId && messageNumbersTracker.has(messageId)) { let tracker = messageNumbersTracker.get(messageId); tracker.numStatus[cleanNumber] = gotAtLeastOne ? 'success' : 'timeout'; updateMainMessage(chatId, messageId); } return; }
         try {
             const res = await axios.post(`${panelConf.apiUrl}/check/status`, { request_ids: [parseInt(requestId)] }, { headers: { 'mknetwork-key': panelConf.apiKey, 'Content-Type': 'application/json' }, timeout: 3000 });
-            if (res.data?.data?.results) {
-                const resultObj = res.data.data.results.find(r => r.request_id == requestId);
-                if (resultObj && resultObj.status === 'success' && resultObj.full_sms) {
-                    clearInterval(activeTimers.get(cleanNumber)); activeTimers.delete(cleanNumber);
+            const results = res.data?.data?.results || [];
+            const resultObj = results.find(r => r.request_id == requestId);
+            if (!resultObj) return;
+
+            if (resultObj.status === 'expired' || resultObj.status === 'not_found') {
+                clearInterval(activeTimers.get(cleanNumber)); activeTimers.delete(cleanNumber);
+                await Order.updateMany({ number: String(cleanNumber), userId: { $in: [chatId, String(chatId), Number(chatId)] }, status: 'pending' }, { $set: { status: gotAtLeastOne ? 'completed' : 'timeout' } });
+                if (messageId && messageNumbersTracker.has(messageId)) { let tracker = messageNumbersTracker.get(messageId); tracker.numStatus[cleanNumber] = gotAtLeastOne ? 'success' : 'timeout'; updateMainMessage(chatId, messageId); }
+                return;
+            }
+
+            if (resultObj.status === 'success' || resultObj.status === 'multiple') {
+                const msgList = Array.isArray(resultObj.messages) && resultObj.messages.length > 0
+                    ? resultObj.messages
+                    : [{ sms_id: `${requestId}_${resultObj.otp_code || ''}_${resultObj.full_sms || ''}`, full_sms: resultObj.full_sms || resultObj.otp_code }];
+
+                let deliveredNew = false;
+                for (let m of msgList) {
+                    const smsId = String(m.sms_id || `${m.seq || ''}_${m.received_at || ''}_${m.full_sms || m.otp_code || ''}`);
+                    const smsText = String(m.full_sms || m.otp_code || '');
+                    if (smsText && !seenSmsIds.has(smsId)) {
+                        seenSmsIds.add(smsId); deliveredNew = true; gotAtLeastOne = true;
+                        let userRecord = await User.findOne({ telegramId: String(chatId) }); if(userRecord) { userRecord.balance = parseFloat((userRecord.balance + (settings.otpRate || 1)).toFixed(2)); await userRecord.save(); }
+                        await sendOtpSuccess(chatId, cleanNumber, smsText, rangeData, siteData, settings);
+                    }
+                }
+                if (deliveredNew) {
                     if (messageId && messageNumbersTracker.has(messageId)) { let tracker = messageNumbersTracker.get(messageId); tracker.numStatus[cleanNumber] = 'success'; updateMainMessage(chatId, messageId); }
                     await Order.updateMany({ number: String(cleanNumber), userId: { $in: [chatId, String(chatId), Number(chatId)] }, status: 'pending' }, { $set: { status: 'completed' } });
-                    let userRecord = await User.findOne({ telegramId: String(chatId) }); if(userRecord) { userRecord.balance = parseFloat((userRecord.balance + (settings.otpRate || 1)).toFixed(2)); await userRecord.save(); }
-                    await sendOtpSuccess(chatId, cleanNumber, resultObj.full_sms, rangeData, siteData, settings);
                 }
             }
         } catch (err) {}
-    }, 1000); activeTimers.set(cleanNumber, timer);
+    }, 3000); activeTimers.set(cleanNumber, timer);
 }
 
-// ------------------------------------------
-// DGDNETWORK Specific Checker
-// ------------------------------------------
 async function checkOTP_Dgdnetwork(chatId, messageId, cleanNumber, rangeData, siteData, panelConf) {
-    let attempts = 0; const maxAttempts = 450; // 2 sec interval = 15 mins
+    let attempts = 0; const maxAttempts = 450;
     const settings = await Settings.findOne({ id: 'main' });
     const timer = setInterval(async () => {
         attempts++;
@@ -337,9 +482,6 @@ async function checkOTP_Dgdnetwork(chatId, messageId, cleanNumber, rangeData, si
     }, 2000); activeTimers.set(cleanNumber, timer);
 }
 
-// ------------------------------------------
-// Default Checker (Stexsms, Voltxsms, Zenex, FastXOtp, Xeron)
-// ------------------------------------------
 async function checkOTP(chatId, messageId, cleanNumber, rangeData, siteData) {
     let attempts = 0; const maxAttempts = 900; const targetDigitOnly = String(cleanNumber).replace(/\D/g, ''); const settings = await Settings.findOne({ id: 'main' });
     const panelConf = settings.panels.find(p => p.name === rangeData.panel); if (!panelConf || !panelConf.apiUrl || !panelConf.apiKey) return;
@@ -377,7 +519,7 @@ const consoleCache = new Set(); let isFirstConsolePoll = true;
 setInterval(async () => {
     try {
         const settings = await Settings.findOne({ id: 'main' }); if (!settings || !settings.otpGroupId || !settings.globalOtpEnabled) return;
-        const activePanels = settings.panels.filter(p => p.isActive && p.apiKey && p.name.toLowerCase() !== 'lamix' && p.name.toLowerCase() !== 'dgdnetwork');
+        const activePanels = settings.panels.filter(p => p.isActive && p.apiKey && !['lamix', 'dgdnetwork', 'ivasms'].includes(p.name.toLowerCase()));
         
         for (let panel of activePanels) {
             try {
@@ -505,28 +647,47 @@ bot.on('message', async (msg) => {
 
     const settings = await Settings.findOne({ id: 'main' });
 
-    // ----------- Bulk Upload (.txt) for Lamix Handling ------------
+    // ----------- Bulk Upload (.txt for Lamix, .xlsx for Ivasms) ------------
     if (msg.document && adminState[chatId] && adminState[chatId].startsWith('WAITING_BLK_TXT_')) {
         const st = adminState[chatId];
         const parts = st.replace('WAITING_BLK_TXT_', '').split('_');
-        const site = parts[0]; const short = parts[1]; const name = parts.slice(2).join('_');
+        const panelName = parts[0]; const site = parts[1]; const short = parts[2]; const name = parts.slice(3).join('_');
+        const fileName = String(msg.document.file_name || '').toLowerCase();
+        const isIvasmsBulk = panelName.toLowerCase() === 'ivasms';
 
-        if (!msg.document.file_name.endsWith('.txt')) return bot.sendMessage(chatId, "<b>❌ PLEASE UPLOAD A .TXT FILE.</b>", {parse_mode: 'HTML'});
+        if (isIvasmsBulk) {
+            if (!fileName.endsWith('.xlsx')) return bot.sendMessage(chatId, "<b>❌ IVASMS এর জন্য .XLSX ফাইল আপলোড করুন।</b>", {parse_mode: 'HTML'});
+        } else {
+            if (!fileName.endsWith('.txt')) return bot.sendMessage(chatId, "<b>❌ PLEASE UPLOAD A .TXT FILE.</b>", {parse_mode: 'HTML'});
+        }
+
         bot.sendMessage(chatId, "<b>⏳ PROCESSING FILE...</b>", {parse_mode: 'HTML'});
         adminState[chatId] = null;
 
         try {
             const fileLink = await bot.getFileLink(msg.document.file_id);
-            const response = await axios.get(fileLink);
-            const numbers = response.data.split(/\r?\n/).map(n => n.replace(/\D/g, '')).filter(n => n.length > 5);
+            let numbers = [];
+            let detectedRange = '';
+
+            if (isIvasmsBulk) {
+                const response = await axios.get(fileLink, { responseType: 'arraybuffer' });
+                const parsed = parseIvasmsXlsx(Buffer.from(response.data));
+                numbers = parsed.numbers;
+                detectedRange = parsed.rangeLabel;
+            } else {
+                const response = await axios.get(fileLink);
+                numbers = String(response.data).split(/\r?\n/).map(n => n.replace(/\D/g, '')).filter(n => n.length > 5);
+            }
+
             if (numbers.length === 0) return bot.sendMessage(chatId, "<b>❌ NO VALID NUMBERS FOUND.</b>", {parse_mode: 'HTML'});
 
             let bulkDocs = numbers.map(n => ({ number: n, siteName: site, countryShortName: short, status: 'available' }));
             await BulkNumber.insertMany(bulkDocs);
-            const rid = `lamix_bulk_${site}_${short}`;
-            await Range.findOneAndUpdate({ rid }, { countryShortName: short, siteName: site, panel: 'Lamix', countryDisplayName: name }, { upsert: true });
-            bot.sendMessage(chatId, `<b>✅ SUCCESSFULLY ADDED ${numbers.length} BULK NUMBERS FOR LAMIX (SITE: ${site.toUpperCase()}, COUNTRY: ${name})!</b>`, {parse_mode: 'HTML'});
-        } catch (err) { bot.sendMessage(chatId, `<b>❌ UPLOAD FAILED:\n${err.message}</b>`, {parse_mode: 'HTML'}); }
+            const rid = `${panelName.toLowerCase()}_bulk_${site}_${short}`;
+            await Range.findOneAndUpdate({ rid }, { countryShortName: short, siteName: site, panel: panelName, countryDisplayName: name }, { upsert: true });
+            const rangeInfo = detectedRange ? `\nRANGE: ${escapeHtml(detectedRange)}` : '';
+            bot.sendMessage(chatId, `<b>✅ SUCCESSFULLY ADDED ${numbers.length} BULK NUMBERS FOR ${panelName.toUpperCase()} (SITE: ${site.toUpperCase()}, COUNTRY: ${name})${rangeInfo}!</b>`, {parse_mode: 'HTML'});
+        } catch (err) { bot.sendMessage(chatId, `<b>❌ UPLOAD FAILED:\n${escapeHtml(err.message)}</b>`, {parse_mode: 'HTML'}); }
         return;
     }
 
@@ -614,11 +775,18 @@ bot.on('message', async (msg) => {
     if (adminState[chatId]) {
         const st = adminState[chatId];
         if (st.startsWith('WAITING_BLK_COUNTRY_')) {
-            const site = st.replace('WAITING_BLK_COUNTRY_', ''); const parts = text.split(',');
+            const rest = st.replace('WAITING_BLK_COUNTRY_', '');
+            const sepIdx = rest.indexOf('_');
+            const panelName = rest.slice(0, sepIdx);
+            const site = rest.slice(sepIdx + 1);
+            const parts = text.split(',');
             if(parts.length < 2) return bot.sendMessage(chatId, "<b>❌ INVALID FORMAT.\n\nExample: BD, Bangladesh</b>", {parse_mode: 'HTML'});
             const short = parts[0].trim().toLowerCase(); const name = parts[1].trim();
-            adminState[chatId] = `WAITING_BLK_TXT_${site}_${short}_${name}`;
-            bot.sendMessage(chatId, `<b>✅ COUNTRY SET: ${name.toUpperCase()} (${short.toUpperCase()})\n\n📂 NOW UPLOAD THE .TXT FILE CONTAINING NUMBERS (One per line):</b>`, {parse_mode: 'HTML'});
+            adminState[chatId] = `WAITING_BLK_TXT_${panelName}_${site}_${short}_${name}`;
+            const fileHint = panelName.toLowerCase() === 'ivasms'
+                ? '📂 NOW UPLOAD THE <b>.XLSX</b> FILE (iVAS SMS My Numbers format):'
+                : '📂 NOW UPLOAD THE <b>.TXT</b> FILE CONTAINING NUMBERS (One per line):';
+            bot.sendMessage(chatId, `<b>✅ PANEL: ${panelName.toUpperCase()} | COUNTRY: ${name.toUpperCase()} (${short.toUpperCase()})\n\n${fileHint}</b>`, {parse_mode: 'HTML'});
             return;
         }
         if (st === 'WAITING_BROADCAST_MSG') {
@@ -675,7 +843,7 @@ bot.on('message', async (msg) => {
                 const count = parseInt(text); if (isNaN(count) || count < 1) return bot.sendMessage(chatId, `<b>❌ INVALID NUMBER. MUST BE >= 1.</b>`, {parse_mode: 'HTML'});
                 await Settings.updateOne({ id: 'main' }, { multiNumberCount: count }); bot.sendMessage(chatId, `<b>✅ MULTI-NUMBER COUNT SET TO ${count}.</b>`, {parse_mode: 'HTML'});
             }
-        } catch (err) { bot.sendMessage(chatId, `<b>❌ ERROR:\n${err.message}</b>`, {parse_mode: 'HTML'}); }
+        } catch (err) { bot.sendMessage(chatId, `<b>❌ ERROR:\n${escapeHtml(err.message)}</b>`, {parse_mode: 'HTML'}); }
         return;
     }
 });
@@ -708,6 +876,7 @@ async function triggerGetNumber(chatId, range, msgIdToEdit = null) {
     const isMknetwork = pLow === 'mknetwork';
     const isZenex = pLow === 'zenexnetwork';
     const isLamix = pLow === 'lamix';
+    const isIvasms = pLow === 'ivasms';
     const isFastX = pLow === 'fastxotp';
     const isXeron = pLow === 'xeron';
     const isDgd = pLow === 'dgdnetwork';
@@ -718,8 +887,7 @@ async function triggerGetNumber(chatId, range, msgIdToEdit = null) {
 
     const siteData = loadSites().find(s => s.name === range.siteName) || MASTER_SITES.find(s => s.name === range.siteName);
 
-    // ================= LAMIX BULK FLOW =================
-    if (isLamix) {
+    if (isLamix || isIvasms) {
         let numbersData = [];
         for (let i = 0; i < count; i++) {
             const availableNum = await BulkNumber.findOneAndUpdate({ siteName: range.siteName, countryShortName: range.countryShortName, status: 'available' }, { status: 'in_use' }, { new: true });
@@ -731,11 +899,13 @@ async function triggerGetNumber(chatId, range, msgIdToEdit = null) {
         let numStatus = {}; numbersData.forEach(n => numStatus[n.num] = 'waiting');
         messageNumbersTracker.set(currentMsgId, { numStatus: numStatus, rangeData: range, siteData: siteData, countryName: countryName, detectedShort: detectedShort, dynFlagDb: dynFlagDb, settingsLink: settings.liveTrafficLink });
         updateMainMessage(chatId, currentMsgId);
-        for (let item of numbersData) checkOTP_Lamix(chatId, currentMsgId, item.num, range, siteData, panelConf);
+        for (let item of numbersData) {
+            if (isIvasms) checkOTP_Ivasms(chatId, currentMsgId, item.num, range, siteData, panelConf);
+            else checkOTP_Lamix(chatId, currentMsgId, item.num, range, siteData, panelConf);
+        }
         return;
     }
 
-    // Standard API Flows
     let apiHeaders = {}; let reqPayload = {}; let reqUrl = `${panelConf.apiUrl}/getnum`;
     if (isMknetwork) { apiHeaders = { 'mknetwork-key': panelConf.apiKey, 'Content-Type': 'application/json' }; reqPayload = { range: range.rid }; reqUrl = `${panelConf.apiUrl}/getnum/number`; } 
     else if (isZenex) { apiHeaders = { 'mapikey': panelConf.apiKey, 'Content-Type': 'application/json' }; reqPayload = { range: range.rid, is_national: false, remove_plus: false }; } 
@@ -756,7 +926,7 @@ async function triggerGetNumber(chatId, range, msgIdToEdit = null) {
                     numbersData.push({ num }); await Order.create({ userId: String(chatId), number: num });
                 }
             } else if (res.data?.meta?.code === 200) {
-                if (isMknetwork) { const num = String(res.data.data.number).replace(/\D/g, ''); numbersData.push({ num, reqId: res.data.data.request_id }); await Order.create({ userId: String(chatId), number: num }); } 
+                if (isMknetwork) { const num = String(res.data.data.full_number || res.data.data.number).replace(/\D/g, ''); numbersData.push({ num, reqId: res.data.data.request_id }); await Order.create({ userId: String(chatId), number: num }); } 
                 else { const num = String(res.data.data.full_number || res.data.data.no_plus_number).replace(/\D/g, ''); numbersData.push({ num }); await Order.create({ userId: String(chatId), number: num }); }
             }
         } catch (err) {
@@ -788,6 +958,50 @@ async function triggerGetNumber(chatId, range, msgIdToEdit = null) {
 bot.on('callback_query', async (query) => {
     const chatId = query.message.chat.id; const msgId = query.message.message_id; const data = query.data; const settings = await Settings.findOne({ id: 'main' });
 
+    if (data.startsWith('iv_chk_')) {
+        const rest = data.replace('iv_chk_', '');
+        const sep = rest.indexOf('_');
+        const trackerMsgId = parseInt(rest.slice(0, sep), 10);
+        const targetNum = rest.slice(sep + 1).replace(/\D/g, '');
+        const panelConf = settings.panels.find(p => p.name.toLowerCase() === 'ivasms');
+        if (!panelConf || !panelConf.apiKey || !panelConf.isActive) return bot.answerCallbackQuery(query.id, { text: "iVASMS offline/API missing.", show_alert: true });
+
+        const sessionKey = `${trackerMsgId}_${targetNum}`;
+        const session = ivasmsSessions.get(sessionKey);
+        const tracker = messageNumbersTracker.get(trackerMsgId);
+
+        if (session && Date.now() < session.backoffUntil) {
+            const left = Math.ceil((session.backoffUntil - Date.now()) / 1000);
+            return bot.answerCallbackQuery(query.id, { text: `Rate limit! Try in ${left}s.`, show_alert: true });
+        }
+
+        try {
+            const msgs = await fetchIvasmsMessagesOnce(targetNum, panelConf);
+            if (!msgs.length) return bot.answerCallbackQuery(query.id, { text: "No OTP received yet.", show_alert: false });
+
+            if (session) {
+                const gotNew = await processIvasmsMessages(session.chatId, session.messageId, targetNum, session.rangeData, session.siteData, settings, msgs, session.seenSigs);
+                if (gotNew) session.gotAtLeastOne = true;
+                return bot.answerCallbackQuery(query.id, { text: gotNew ? "New OTP found!" : "Already delivered.", show_alert: false });
+            }
+
+            const latest = msgs[0];
+            const code = extractRealOTP(String(latest.message || ''));
+            await bot.sendMessage(chatId, `<b>📩 +${targetNum}</b>\n<blockquote>${escapeHtml(String(latest.message || ''))}</blockquote>`, {
+                parse_mode: 'HTML',
+                reply_markup: { inline_keyboard: [[{ text: `📋 ${code}`, copy_text: { text: code }, style: 'success', icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.COPY }]] }
+            }).catch(()=>{});
+            if (tracker && tracker.numStatus[targetNum] === 'waiting') { tracker.numStatus[targetNum] = 'success'; updateMainMessage(chatId, trackerMsgId); }
+            return bot.answerCallbackQuery(query.id, { text: "OTP checked!", show_alert: false });
+        } catch (err) {
+            if (err.response?.status === 429 && session) {
+                const retrySec = parseInt(err.response?.headers?.['retry-after'] || err.response?.data?.retry_after || 15, 10);
+                session.backoffUntil = Date.now() + (isNaN(retrySec) ? 15 : Math.min(retrySec, 60)) * 1000;
+            }
+            return bot.answerCallbackQuery(query.id, { text: "Check failed / rate limited.", show_alert: true });
+        }
+    }
+
     if (data === 'check_joined') {
         if (await checkForceChannels(chatId)) { bot.deleteMessage(chatId, msgId).catch(()=>{}); bot.sendMessage(chatId, `<b>${tge(CUSTOM_EMOJIS.UI_ELEMENTS.SUCCESS, '✅')} SUCCESSFULLY JOINED! WELCOME!\nSEND /START TO CONTINUE.</b>`, { parse_mode: 'HTML' }); } 
         else { bot.answerCallbackQuery(query.id, { text: "⚠️ You haven't joined all channels yet!", show_alert: true }); }
@@ -809,7 +1023,6 @@ bot.on('callback_query', async (query) => {
     if (data === 'admin_broadcast_init' && isAdmin(chatId)) { adminState[chatId] = 'WAITING_BROADCAST_MSG'; bot.sendMessage(chatId, "<b>📢 SEND THE MESSAGE, PHOTO, OR VIDEO YOU WANT TO BROADCAST:</b>", {parse_mode: 'HTML'}); }
     if (data === 'admin_panel_main' && isAdmin(chatId)) { bot.editMessageText(`<b>${tge(CUSTOM_EMOJIS.UI_ELEMENTS.GEAR, '⚙️')} ADMIN CONTROL PANEL</b>`, { chat_id: chatId, message_id: msgId, parse_mode: 'HTML', reply_markup: { inline_keyboard: [ [{ text: '📈 AD STATS', callback_data: 'admin_stats', style: 'primary', icon_custom_emoji_id: CUSTOM_EMOJIS.BOTTOM_BAR.MY_STATS }, { text: '👥 USER MANAGE', callback_data: 'admin_user_manage', style: 'primary', icon_custom_emoji_id: CUSTOM_EMOJIS.UI_ELEMENTS.USER }], [{ text: '🎛️ MANAGE PANELS', callback_data: 'admin_manage_panels', style: "primary", icon_custom_emoji_id: CUSTOM_EMOJIS.UI_ELEMENTS.GEAR }, { text: '🌐 MANAGE SITES', callback_data: 'admin_manage_sites', style: "primary", icon_custom_emoji_id: CUSTOM_EMOJIS.UI_ELEMENTS.GEAR }], [{ text: '⚙️ MANAGE RANGES', callback_data: 'admin_manage_ranges', style: "success", icon_custom_emoji_id: CUSTOM_EMOJIS.BOTTOM_BAR.MY_STATS }], [{ text: '📢 CL / GRP', callback_data: 'admin_cfg_channels', style: "primary", icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.GROUP }, { text: '💳 PAY MANAGE', callback_data: 'admin_cfg_pay', style: "primary", icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.WITHDRAW }], [{ text: '📢 BROADCAST', callback_data: 'admin_broadcast_init', style: "danger", icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.GROUP }] ]}}).catch(()=>{}); }
 
-    // ================= CL / GRP & PAY MANAGE =====================
     if (data === 'admin_cfg_channels' && isAdmin(chatId)) { bot.editMessageText(`<b>📢 CHANNEL & GROUP SETTINGS</b>`, { chat_id: chatId, message_id: msgId, parse_mode: 'HTML', reply_markup: { inline_keyboard: [ [{ text: '🆔 SET FORWARDING ID', callback_data: 'cfg_otp_grp_id', style: 'primary' }, { text: '📡 SET TRAFFIC LINK', callback_data: 'cfg_traffic_lnk', style: 'primary' }], [{ text: '🎧 SET SUPPORT LINK', callback_data: 'cfg_sup_lnk', style: 'primary' }, { text: '👥 SET GRP CH LINK', callback_data: 'cfg_grp_ch_lnk', style: 'primary' }], [{ text: '➕ ADD FORCE CHANNEL', callback_data: 'cfg_add_ch', style: 'success' }, { text: '⚙️ MANAGE CHANNELS', callback_data: 'cfg_list_ch', style: 'danger' }], [{ text: '🔙 BACK', callback_data: 'admin_panel_main', style: 'primary', icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.BACK }] ]}}).catch(()=>{}); }
     if (data === 'cfg_otp_grp_id' && isAdmin(chatId)) { adminState[chatId] = 'CFG_OTP_GRP_ID'; bot.sendMessage(chatId, "<b>SEND OTP FORWARDING GROUP ID (E.G., -10012345):</b>", {parse_mode: 'HTML'}); }
     if (data === 'cfg_traffic_lnk' && isAdmin(chatId)) { adminState[chatId] = 'CFG_TRAFFIC_LNK'; bot.sendMessage(chatId, "<b>SEND LIVE TRAFFIC INVITE LINK (E.G., HTTPS://T.ME/...):</b>", {parse_mode: 'HTML'}); }
@@ -826,7 +1039,6 @@ bot.on('callback_query', async (query) => {
     if (data === 'cfg_list_wd' && isAdmin(chatId)) { if (settings.withdrawMethods.length === 0) return bot.answerCallbackQuery(query.id, { text: "No methods found.", show_alert: true }); let kb = settings.withdrawMethods.map((m, i) => ([{ text: `🗑️ DELETE ${String(m).toUpperCase()}`, callback_data: `cfg_del_wd_${i}`, style: 'danger', icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.DELETE }])); kb.push([{ text: '🔙 BACK', callback_data: 'admin_cfg_pay', style: 'primary', icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.BACK }]); bot.editMessageText(`<b>🗑️ DELETE WITHDRAW METHOD</b>`, { chat_id: chatId, message_id: msgId, parse_mode: 'HTML', reply_markup: { inline_keyboard: kb } }).catch(()=>{}); }
     if (data.startsWith('cfg_del_wd_') && isAdmin(chatId)) { const idx = parseInt(data.replace('cfg_del_wd_', '')); settings.withdrawMethods.splice(idx, 1); await Settings.updateOne({ id: 'main' }, { withdrawMethods: settings.withdrawMethods }); bot.answerCallbackQuery(query.id, { text: "METHOD DELETED!" }); if (settings.withdrawMethods.length === 0) return bot.editMessageText(`<b>💳 PAYMENT SETTINGS</b>`, { chat_id: chatId, message_id: msgId, parse_mode: 'HTML', reply_markup: { inline_keyboard: [[{ text: '🔙 BACK', callback_data: 'admin_panel_main', style: 'primary', icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.BACK }]] } }).catch(()=>{}); let kb = settings.withdrawMethods.map((m, i) => ([{ text: `🗑️ DELETE ${String(m).toUpperCase()}`, callback_data: `cfg_del_wd_${i}`, style: 'danger', icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.DELETE }])); kb.push([{ text: '🔙 BACK', callback_data: 'admin_cfg_pay', style: 'primary', icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.BACK }]); bot.editMessageReplyMarkup({ inline_keyboard: kb }, { chat_id: chatId, message_id: msgId }).catch(()=>{}); }
 
-    // ================= MANAGE PANELS ==================
     if (data === 'admin_manage_panels' && isAdmin(chatId)) {
         let kb = settings.panels.map(p => ([{ text: `${p.name.toUpperCase()} ${p.isActive ? '✅ ON' : '❌ OFF'}`, callback_data: `cfg_pan_${p.name}`, style: 'primary', icon_custom_emoji_id: p.isActive ? CUSTOM_EMOJIS.UI_ELEMENTS.ON : CUSTOM_EMOJIS.UI_ELEMENTS.OFF }]));
         kb.push([{ text: `🌐 GLOBAL OTP: ${settings.globalOtpEnabled ? '✅ ON' : '❌ OFF'}`, callback_data: 'toggle_global_otp', style: 'danger', icon_custom_emoji_id: settings.globalOtpEnabled ? CUSTOM_EMOJIS.UI_ELEMENTS.ON : CUSTOM_EMOJIS.UI_ELEMENTS.OFF }]);
@@ -838,38 +1050,48 @@ bot.on('callback_query', async (query) => {
     if (data.startsWith('tog_pan_') && isAdmin(chatId)) { const pName = data.replace('tog_pan_', ''); let panIndex = settings.panels.findIndex(p => p.name === pName); if(panIndex > -1) { settings.panels[panIndex].isActive = !settings.panels[panIndex].isActive; await Settings.updateOne({ id: 'main' }, { panels: settings.panels }); bot.answerCallbackQuery(query.id, { text: "STATUS TOGGLED!" }); const pan = settings.panels[panIndex]; let kb = [ [{ text: `📊 STATUS: ${pan.isActive ? 'ON' : 'OFF'}`, callback_data: `tog_pan_${pan.name}`, style: 'primary', icon_custom_emoji_id: pan.isActive ? CUSTOM_EMOJIS.UI_ELEMENTS.ON : CUSTOM_EMOJIS.UI_ELEMENTS.OFF }], [{ text: '🔑 SET API KEY', callback_data: `set_api_${pan.name}`, style: 'success' }], [{ text: '🔙 BACK', callback_data: 'admin_manage_panels', style: 'primary', icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.BACK }] ]; bot.editMessageReplyMarkup({ inline_keyboard: kb }, { chat_id: chatId, message_id: msgId }).catch(()=>{}); } }
     if (data.startsWith('set_api_') && isAdmin(chatId)) { const pName = data.replace('set_api_', ''); adminState[chatId] = `WAITING_FOR_API_${pName}`; bot.sendMessage(chatId, `<b>SEND API KEY FOR ${pName.toUpperCase()}:</b>`, {parse_mode: 'HTML'}); }
 
-    // ================= MANAGE SITES =================
     if (data === 'admin_manage_sites' && isAdmin(chatId)) { const sites = loadSites(); let kb = sites.map(s => ([{ text: `🗑️ DELETE ${(s.name||'UNK').toUpperCase()}`, callback_data: `del_site_${s.name}`, style: 'danger', icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.DELETE }])); kb.push([{ text: '➕ ADD NEW SITE', callback_data: 'admin_add_site', style: 'success', icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.ADD }, { text: '🔙 BACK', callback_data: 'admin_panel_main', style: 'primary', icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.BACK }]); bot.editMessageText(`<b>🌐 MANAGE SITES</b>`, { chat_id: chatId, message_id: msgId, parse_mode: 'HTML', reply_markup: { inline_keyboard: kb } }).catch(()=>{}); }
     if (data.startsWith('del_site_') && isAdmin(chatId)) { let sName = data.replace('del_site_', ''); let curSites = loadSites(); curSites = curSites.filter(s => s.name !== sName); saveSites(curSites); bot.answerCallbackQuery(query.id, { text: "SITE DELETED!" }); let kb = curSites.map(s => ([{ text: `🗑️ DELETE ${(s.name||'UNK').toUpperCase()}`, callback_data: `del_site_${s.name}`, style: 'danger', icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.DELETE }])); kb.push([{ text: '➕ ADD NEW SITE', callback_data: 'admin_add_site', style: 'success', icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.ADD }, { text: '🔙 BACK', callback_data: 'admin_panel_main', style: 'primary', icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.BACK }]); bot.editMessageReplyMarkup({ inline_keyboard: kb }, { chat_id: chatId, message_id: msgId }).catch(()=>{}); }
     if (data === 'admin_add_site' && isAdmin(chatId)) { let buttons = MASTER_SITES.map(s => ({ text: `🌐 ${s.name.toUpperCase()}`, callback_data: `add_msite_${s.name}`, style: 'primary', icon_custom_emoji_id: s.icon })); let kb = buildGrid(buttons, 2); kb.push([{ text: '🔙 BACK', callback_data: 'admin_manage_sites', style: 'primary', icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.BACK }]); bot.editMessageText(`<b>🌐 SELECT A SITE TO ADD FROM JSON LIST:</b>`, { chat_id: chatId, message_id: msgId, parse_mode: 'HTML', reply_markup: { inline_keyboard: kb } }).catch(()=>{}); }
     if (data.startsWith('add_msite_') && isAdmin(chatId)) { let sName = data.replace('add_msite_', ''); let siteObj = MASTER_SITES.find(s => s.name === sName); if (siteObj) { let curSites = loadSites(); if (!curSites.find(s => s.name === siteObj.name)) { curSites.push(siteObj); saveSites(curSites); bot.answerCallbackQuery(query.id, { text: "✅ SITE ADDED SUCCESSFULLY!" }); } else { bot.answerCallbackQuery(query.id, { text: "⚠️ SITE ALREADY EXISTS!", show_alert: true }); } const sites = loadSites(); let kb = sites.map(s => ([{ text: `🗑️ DELETE ${(s.name||'UNK').toUpperCase()}`, callback_data: `del_site_${s.name}`, style: 'danger', icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.DELETE }])); kb.push([{ text: '➕ ADD NEW SITE', callback_data: 'admin_add_site', style: 'success', icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.ADD }, { text: '🔙 BACK', callback_data: 'admin_panel_main', style: 'primary', icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.BACK }]); bot.editMessageText(`<b>🌐 MANAGE SITES</b>`, { chat_id: chatId, message_id: msgId, parse_mode: 'HTML', reply_markup: { inline_keyboard: kb } }).catch(()=>{}); } }
 
-    // ================= MANAGE RANGES / BULK =================
     if (data === 'admin_manage_ranges' && isAdmin(chatId)) {
         bot.editMessageText(`<b>⚙️ MANAGE RANGES</b>`, { chat_id: chatId, message_id: msgId, parse_mode: 'HTML', reply_markup: { inline_keyboard: [
             [{ text: '➕ ADD RANGE (API)', callback_data: 'admin_add_range_select', style: "success", icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.ADD }],
-            [{ text: '➕ ADD BULK (LAMIX)', callback_data: 'admin_add_bulk_lamix', style: "success", icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.ADD }],
+            [{ text: '➕ ADD BULK (LAMIX)', callback_data: 'admin_add_bulk_Lamix', style: "success", icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.ADD }],
+            [{ text: '➕ ADD BULK (IVASMS .XLSX)', callback_data: 'admin_add_bulk_Ivasms', style: "success", icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.ADD }],
             [{ text: '🗑️ DELETE RANGE', callback_data: 'admin_del_range_list', style: "danger", icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.DELETE }],
             [{ text: '🔙 BACK', callback_data: 'admin_panel_main', style: "primary", icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.BACK }]
         ]}}).catch(()=>{});
     }
 
-    if (data === 'admin_add_bulk_lamix' && isAdmin(chatId)) { const sites = loadSites(); let buttons = sites.map(s => ({ text: `🌐 ${String(s.name).toUpperCase()}`, callback_data: `adm_blk_site_${s.name}`, style: "primary", icon_custom_emoji_id: getSiteCustomEmojiId(s) })); bot.sendMessage(chatId, `<b>LAMIX BULK UPLOAD\n\nSELECT SITE:</b>`, { parse_mode: 'HTML', reply_markup: { inline_keyboard: buildGrid(buttons, 2) } }); }
-    if (data.startsWith('adm_blk_site_') && isAdmin(chatId)) { const siteName = data.replace('adm_blk_site_', ''); adminState[chatId] = `WAITING_BLK_COUNTRY_${siteName}`; bot.sendMessage(chatId, `<b>SELECTED SITE: ${siteName.toUpperCase()}\n\nSEND COUNTRY SHORT CODE & NAME:\n(Example: BD, Bangladesh)</b>`, { parse_mode: 'HTML' }); }
+    if (data.startsWith('admin_add_bulk_') && isAdmin(chatId)) {
+        const panelName = data.replace('admin_add_bulk_', '');
+        const sites = loadSites();
+        let buttons = sites.map(s => ({ text: `🌐 ${String(s.name).toUpperCase()}`, callback_data: `adm_blk_site_${panelName}_${s.name}`, style: "primary", icon_custom_emoji_id: getSiteCustomEmojiId(s) }));
+        bot.sendMessage(chatId, `<b>${panelName.toUpperCase()} BULK UPLOAD\n\nSELECT SITE:</b>`, { parse_mode: 'HTML', reply_markup: { inline_keyboard: buildGrid(buttons, 2) } });
+    }
+    if (data.startsWith('adm_blk_site_') && isAdmin(chatId)) {
+        const rest = data.replace('adm_blk_site_', '');
+        const sepIdx = rest.indexOf('_');
+        const panelName = rest.slice(0, sepIdx);
+        const siteName = rest.slice(sepIdx + 1);
+        adminState[chatId] = `WAITING_BLK_COUNTRY_${panelName}_${siteName}`;
+        bot.sendMessage(chatId, `<b>PANEL: ${panelName.toUpperCase()} | SITE: ${siteName.toUpperCase()}\n\nSEND COUNTRY SHORT CODE & NAME:\n(Example: BD, Bangladesh)</b>`, { parse_mode: 'HTML' });
+    }
 
     if (data === 'admin_del_range_list' && isAdmin(chatId)) { const ranges = await Range.find(); if (ranges.length === 0) return bot.editMessageText(`<b>🗑️ NO RANGES FOUND.</b>`, { chat_id: chatId, message_id: msgId, parse_mode: 'HTML', reply_markup: { inline_keyboard: [[{ text: '🔙 BACK', callback_data: 'admin_manage_ranges', style: 'primary', icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.BACK }]] } }).catch(()=>{}); let kb = ranges.map(r => ([{ text: `🗑️ DELETE ${(r.countryShortName||'').toUpperCase()} - ${(r.siteName||'').toUpperCase()} [${r.panel||'API'}]`, callback_data: `del_rng_${r._id}`, style: 'danger', icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.DELETE }])); kb.push([{ text: '🔙 BACK', callback_data: 'admin_manage_ranges', style: 'primary', icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.BACK }]); bot.editMessageText(`<b>🗑️ SELECT RANGE TO DELETE</b>`, { chat_id: chatId, message_id: msgId, parse_mode: 'HTML', reply_markup: { inline_keyboard: kb } }).catch(()=>{}); }
     if (data.startsWith('del_rng_') && isAdmin(chatId)) { await Range.findByIdAndDelete(data.split('_')[2]); bot.answerCallbackQuery(query.id, { text: "RANGE DELETED!" }); const ranges = await Range.find(); if (ranges.length === 0) return bot.editMessageText(`<b>🗑️ NO RANGES FOUND.</b>`, { chat_id: chatId, message_id: msgId, parse_mode: 'HTML', reply_markup: { inline_keyboard: [[{ text: '🔙 BACK', callback_data: 'admin_manage_ranges', style: 'primary', icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.BACK }]] } }).catch(()=>{}); let kb = ranges.map(r => ([{ text: `🗑️ DELETE ${(r.countryShortName||'').toUpperCase()} - ${(r.siteName||'').toUpperCase()} [${r.panel||'API'}]`, callback_data: `del_rng_${r._id}`, style: 'danger', icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.DELETE }])); kb.push([{ text: '🔙 BACK', callback_data: 'admin_manage_ranges', style: 'primary', icon_custom_emoji_id: CUSTOM_EMOJIS.INLINE_ACTIONS.BACK }]); bot.editMessageReplyMarkup({ inline_keyboard: kb }, { chat_id: chatId, message_id: msgId }).catch(()=>{}); }
     if (data === 'admin_add_range_select' && isAdmin(chatId)) { const sites = loadSites(); let buttons = sites.map(s => ({ text: `🌐 ${String(s.name).toUpperCase()}`, callback_data: `adm_sel_site_rng_${s.name}`, style: "primary", icon_custom_emoji_id: getSiteCustomEmojiId(s) })); bot.sendMessage(chatId, `<b>SELECT A SITE TO ADD API RANGE:</b>`, { parse_mode: 'HTML', reply_markup: { inline_keyboard: buildGrid(buttons, 2) } }); }
-    if (data.startsWith('adm_sel_site_rng_') && isAdmin(chatId)) { const siteName = data.replace('adm_sel_site_rng_', ''); const activePanels = settings.panels.filter(p => p.isActive && p.name.toLowerCase() !== 'lamix'); if (activePanels.length === 0) return bot.sendMessage(chatId, `<b>❌ NO ACTIVE API PANELS FOUND!</b>`, { parse_mode: 'HTML' }); let kb = activePanels.map(p => ([{ text: `🎛️ ${String(p.name).toUpperCase()}`, callback_data: `adm_rng_pan_${siteName}_${p.name}`, style: 'primary' }])); bot.sendMessage(chatId, `<b>SELECTED SITE: ${siteName.toUpperCase()}\n\nNOW SELECT A PANEL:</b>`, { parse_mode: 'HTML', reply_markup: { inline_keyboard: kb } }); }
+    if (data.startsWith('adm_sel_site_rng_') && isAdmin(chatId)) { const siteName = data.replace('adm_sel_site_rng_', ''); const activePanels = settings.panels.filter(p => p.isActive && !['lamix', 'ivasms'].includes(p.name.toLowerCase())); if (activePanels.length === 0) return bot.sendMessage(chatId, `<b>❌ NO ACTIVE API PANELS FOUND!</b>`, { parse_mode: 'HTML' }); let kb = activePanels.map(p => ([{ text: `🎛️ ${String(p.name).toUpperCase()}`, callback_data: `adm_rng_pan_${siteName}_${p.name}`, style: 'primary' }])); bot.sendMessage(chatId, `<b>SELECTED SITE: ${siteName.toUpperCase()}\n\nNOW SELECT A PANEL:</b>`, { parse_mode: 'HTML', reply_markup: { inline_keyboard: kb } }); }
     if (data.startsWith('adm_rng_pan_') && isAdmin(chatId)) { const parts = data.replace('adm_rng_pan_', '').split('_'); const siteName = parts[0]; const panelName = parts.slice(1).join('_'); adminState[chatId] = `WAITING_FOR_RANGE_DATA_${siteName}_${panelName}`; bot.sendMessage(chatId, `<b>SELECTED PANEL: ${panelName.toUpperCase()}\n\nSEND RANGE DATA:\nFormat: CountryShortName, RangeID, CountryDisplayName (Optional)\n\nExample: BD, 1234, Bangladesh</b>`, { parse_mode: 'HTML' }); }
 
-    // ================= GET NUMBER / OTP FLOW =================
     if (data === 'get_number_main') sendSiteSelection(chatId, msgId);
     if (data.startsWith('sel_site_')) {
         const siteName = data.split('_')[2]; const ranges = await Range.find({ siteName }); if (ranges.length === 0) return bot.answerCallbackQuery(query.id, { text: "No countries for this site.", show_alert: true });
         let buttons = []; const flags = loadFlags();
         for (let r of ranges) {
-            if (r.panel && r.panel.toLowerCase() === 'lamix') { const stock = await BulkNumber.countDocuments({ siteName: siteName, countryShortName: r.countryShortName, status: 'available' }); if (stock === 0) continue; }
+            if (r.panel && ['lamix', 'ivasms'].includes(r.panel.toLowerCase())) { const stock = await BulkNumber.countDocuments({ siteName: siteName, countryShortName: r.countryShortName, status: 'available' }); if (stock === 0) continue; }
             const flag = flags.find(f => f.countryShortName === r.countryShortName); let btnText = r.countryDisplayName ? r.countryDisplayName.toUpperCase() : ((flag && flag.countryFullName) ? flag.countryFullName.toUpperCase() : (r.countryShortName||'').toUpperCase());
             let flagStd = getStandardFlag(r.countryShortName); buttons.push({ text: `${flagStd} ${btnText}`, callback_data: `get_num_${r._id}`, style: "primary", icon_custom_emoji_id: getFlagCustomEmojiId(flag) });
         }
@@ -892,7 +1114,13 @@ bot.on('callback_query', async (query) => {
         let isSingleChange = data.startsWith('change_num_'); let isAgain = data.startsWith('again_num_');
         let parts = data.split('_'); let id = isSingleChange ? parts[2] : (isAgain ? data.replace('again_num_', '') : data.replace('change_all_', ''));
         if (!isAgain) { bot.deleteMessage(chatId, msgId).catch(()=>{}); messageNumbersTracker.delete(msgId); }
-        if (isSingleChange && parts[3] && activeTimers.has(parts[3])) { clearInterval(activeTimers.get(parts[3])); activeTimers.delete(parts[3]); }
+        if (isSingleChange && parts[3]) {
+            const targetNum = parts[3];
+            const sessKey = `${msgId}_${targetNum}`;
+            if (ivasmsSessions.has(sessKey)) ivasmsSessions.get(sessKey).cancelled = true;
+            ivasmsSessions.delete(sessKey);
+            clearScheduledTimers(targetNum);
+        }
         let range;
         try {
             if (id.startsWith('temp-')) { const tParts = id.split('-'); range = { _id: id, rid: tParts[1], countryShortName: 'AUTO', siteName: tParts[2] || 'AUTO', panel: tParts.slice(3).join('-') || 'Stexsms' }; } 
