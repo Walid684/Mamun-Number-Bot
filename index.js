@@ -81,6 +81,12 @@ function getStandardFlag(countryCode) { if (!countryCode || countryCode === 'UN'
 const tge = (id, fallback = '✨') => { if (!id) return fallback; if (/^\d+$/.test(id)) return `<tg-emoji emoji-id="${id}">${fallback}</tg-emoji>`; return id; };
 function getPayEmoji(methodName) { const name = methodName.toLowerCase(); if (name.includes('bkash') || name.includes('বিকাশ')) return CUSTOM_EMOJIS.PAYMENTS.BKASH; if (name.includes('nagad') || name.includes('নগদ')) return CUSTOM_EMOJIS.PAYMENTS.NAGAD; if (name.includes('rocket') || name.includes('রকেট')) return CUSTOM_EMOJIS.PAYMENTS.ROCKET; if (name.includes('binance') || name.includes('বাইনান্স')) return CUSTOM_EMOJIS.PAYMENTS.BINANCE; return CUSTOM_EMOJIS.INLINE_ACTIONS.WITHDRAW; }
 function escapeHtml(text) { if (!text) return ''; return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+function resolveMkBaseUrl(rawUrl) {
+    const clean = String(rawUrl || 'https://v1mknetwork.com/api/v3/public').trim().replace(/\/+$/, '');
+    return clean
+        .replace(/mknetworkbd\.com/gi, 'v1mknetwork.com')
+        .replace(/vlmknetwork\.com/gi, 'v1mknetwork.com');
+}
 function extractRealOTP(smsText) {
     if (!smsText) return "CODE FOUND"; let text = String(smsText);
     const waMatch = text.match(/(?:whatsapp|wa\b|v\.whatsapp).*?(?:\b|code[:\s]*)(\d{3})[- ]?(\d{3})\b/i) || text.match(/\b(\d{3})-(\d{3})\b/); if (waMatch && !/^0+$/.test(waMatch[1] + waMatch[2])) return waMatch[1] + waMatch[2];
@@ -212,8 +218,9 @@ async function initSettings() {
                 const existing = s.panels.find(p => p.name.toLowerCase() === dp.name.toLowerCase());
                 if (!existing) {
                     s.panels.push(dp); updated = true;
-                } else if (dp.name === 'Mknetwork' && existing.apiUrl !== dp.apiUrl) {
-                    existing.apiUrl = dp.apiUrl; updated = true;
+                } else if (dp.name === 'Mknetwork') {
+                    const fixedUrl = resolveMkBaseUrl(existing.apiUrl);
+                    if (existing.apiUrl !== fixedUrl) { existing.apiUrl = fixedUrl; updated = true; }
                 }
             }
         }
@@ -425,7 +432,7 @@ async function checkOTP_Ivasms(chatId, messageId, cleanNumber, rangeData, siteDa
 async function checkOTP_Mknetwork(chatId, messageId, cleanNumber, rangeData, siteData, requestId, panelConf) {
     let attempts = 0; const maxAttempts = 900; const settings = await Settings.findOne({ id: 'main' });
     const seenSmsIds = new Set(); let gotAtLeastOne = false;
-    const baseUrl = (panelConf.apiUrl || 'https://v1mknetwork.com/api/v3/public').replace('vlmknetwork.com', 'v1mknetwork.com');
+    const baseUrl = resolveMkBaseUrl(panelConf.apiUrl);
     const timer = setInterval(async () => {
         attempts++;
         if (attempts >= maxAttempts) { clearInterval(activeTimers.get(cleanNumber)); activeTimers.delete(cleanNumber); await Order.updateMany({ number: String(cleanNumber), userId: { $in: [chatId, String(chatId), Number(chatId)] }, status: 'pending' }, { $set: { status: gotAtLeastOne ? 'completed' : 'timeout' } }); if (messageId && messageNumbersTracker.has(messageId)) { let tracker = messageNumbersTracker.get(messageId); tracker.numStatus[cleanNumber] = gotAtLeastOne ? 'success' : 'timeout'; updateMainMessage(chatId, messageId); } return; }
@@ -541,7 +548,7 @@ setInterval(async () => {
                 const isXeron = pLow === 'xeron';
 
                 if (isFastX) { apiHeaders = { 'X-API-Key': panel.apiKey }; consoleUrl = `${panel.apiUrl}/live-console?since=0&limit=55`; } 
-                else if (isMknetwork) { const mkBase = (panel.apiUrl || 'https://v1mknetwork.com/api/v3/public').replace('vlmknetwork.com', 'v1mknetwork.com'); apiHeaders = { 'mknetwork-key': panel.apiKey }; consoleUrl = `${mkBase}/radar?limit=25`; } 
+                else if (isMknetwork) { const mkBase = resolveMkBaseUrl(panel.apiUrl); apiHeaders = { 'mknetwork-key': panel.apiKey }; consoleUrl = `${mkBase}/radar?limit=25`; } 
                 else if (isZenex) { apiHeaders = { 'mapikey': panel.apiKey }; consoleUrl = `${panel.apiUrl}/console`; }
                 else if (isXeron) { apiHeaders = {}; consoleUrl = `${panel.apiUrl}/${panel.apiKey}/@public/api/console`; }
                 else { apiHeaders = { 'mauthapi': panel.apiKey }; consoleUrl = `${panel.apiUrl}/console`; }
@@ -918,7 +925,7 @@ async function triggerGetNumber(chatId, range, msgIdToEdit = null) {
 
     let apiHeaders = {}; let reqPayload = {}; let reqUrl = `${panelConf.apiUrl}/getnum`;
     if (isMknetwork) {
-        const mkBase = (panelConf.apiUrl || 'https://v1mknetwork.com/api/v3/public').replace('vlmknetwork.com', 'v1mknetwork.com');
+        const mkBase = resolveMkBaseUrl(panelConf.apiUrl);
         apiHeaders = { 'mknetwork-key': panelConf.apiKey, 'Content-Type': 'application/json' };
         reqPayload = { range: String(range.rid).trim() };
         reqUrl = `${mkBase}/getnum/number`;
@@ -1143,7 +1150,7 @@ bot.on('callback_query', async (query) => {
         let range;
         try {
             if (id.startsWith('temp-')) { const tParts = id.split('-'); range = { _id: id, rid: tParts[1], countryShortName: 'AUTO', siteName: tParts[2] || 'AUTO', panel: tParts.slice(3).join('-') || 'Stexsms' }; } 
-            else if (id.startsWith('temp_')) { const tParts = id.split('_'); range = { _id: id, rid: tParts[1], countryShortName: 'AUTO', siteName: tParts.slice(2).join('_') || 'AUTO', panel: 'Stexsms' }; } 
+            else if (id.startsWith('temp_')) { const tParts = id.split('_'); range = { _id: id, rid: tParts[1], countryShortName: 'AUTO', siteName: tParts[2] || 'AUTO', panel: 'Stexsms' }; } 
             else { range = await Range.findById(id); }
         } catch(e) {}
         if (!range) return bot.answerCallbackQuery(query.id, { text: "Range error.", show_alert: true });
